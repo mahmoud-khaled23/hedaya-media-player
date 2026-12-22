@@ -1,0 +1,21 @@
+# Build dependencies
+rust
+cargo
+gcc
+gtk4-devel
+libadwaita-devel
+gstreamer1-devel
+gstreamer1-plugins-base-devel
+sqlite-devel
+pkgconf-pkg-config
+rpm-build
+desktop-file-utils
+libappstream-glib
+
+# Runtime dependencies
+gtk4
+libadwaita
+gstreamer1
+gstreamer1-plugins-base
+gstreamer1-plugins-good
+sqlite-libs

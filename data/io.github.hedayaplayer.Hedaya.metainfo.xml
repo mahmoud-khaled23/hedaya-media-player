@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.hedayaplayer.Hedaya</id>
+  <name>Hedaya</name>
+  <summary>Lightweight native music player</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.hedayaplayer">
+    <name>Hedaya Contributors</name>
+  </developer>
+  <description>
+    <p>
+      Hedaya is a lightweight, offline-first music player for Fedora Linux and the
+      GNOME desktop. It uses GTK4, libadwaita, and GStreamer to play a local music
+      library with gapless playback, playlists, and MPRIS integration.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.hedayaplayer.Hedaya.desktop</launchable>
+  <icon type="stock">io.github.hedayaplayer.Hedaya</icon>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <provides>
+    <binary>hedaya</binary>
+  </provides>
+  <releases>
+    <release version="1.0.0" date="2026-12-21">
+      <description>
+        <p>Initial release of Hedaya.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1" />
+  <url type="homepage">https://github.com/mahmoud-khaled23/hedaya-media-player</url>
+  <url type="bugtracker">https://github.com/mahmoud-khaled23/hedaya-media-player/issues</url>
+</component>

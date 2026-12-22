@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Hedaya
+GenericName=Music Player
+Comment=Lightweight native music player for Fedora Linux
+Exec=hedaya
+Icon=io.github.hedayaplayer.Hedaya
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=music;player;audio;library;flac;mp3;
+StartupNotify=true
+DBusActivatable=false
+X-GNOME-UsesNotifications=false
