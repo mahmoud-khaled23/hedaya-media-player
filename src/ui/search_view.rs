@@ -74,7 +74,11 @@ impl SearchView {
             };
             let entry = obj.borrow::<NamedWrap>();
             set_label(&row, "title", &entry.title);
-            set_label(&row, "subtitle", &format!("{} · {}", entry.kind, entry.subtitle));
+            set_label(
+                &row,
+                "subtitle",
+                &format!("{} · {}", entry.kind, entry.subtitle),
+            );
         });
         let match_list = gtk::ListView::new(Some(match_selection), Some(match_factory));
         match_list.set_vexpand(false);
@@ -136,34 +140,49 @@ impl SearchView {
     pub fn set_results(&self, query: &str, results: &SearchResults) {
         self.match_store.remove_all();
         for album in &results.albums {
-            self.match_store.append(&glib::BoxedAnyObject::new(NamedWrap {
-                kind: "Album",
-                title: album.name.clone(),
-                subtitle: format!("{} · {} tracks", album.artist, album.track_count),
-                album: Some(album.clone()),
-                artist: None,
-                playlist: None,
-            }));
+            self.match_store
+                .append(&glib::BoxedAnyObject::new(NamedWrap {
+                    kind: "Album",
+                    title: album.name.clone(),
+                    subtitle: format!(
+                        "{} · {}",
+                        album.artist,
+                        crate::utils::text::count_label(album.track_count, "track", "tracks")
+                    ),
+                    album: Some(album.clone()),
+                    artist: None,
+                    playlist: None,
+                }));
         }
         for artist in &results.artists {
-            self.match_store.append(&glib::BoxedAnyObject::new(NamedWrap {
-                kind: "Artist",
-                title: artist.name.clone(),
-                subtitle: format!("{} albums · {} tracks", artist.album_count, artist.track_count),
-                album: None,
-                artist: Some(artist.clone()),
-                playlist: None,
-            }));
+            self.match_store
+                .append(&glib::BoxedAnyObject::new(NamedWrap {
+                    kind: "Artist",
+                    title: artist.name.clone(),
+                    subtitle: format!(
+                        "{} · {}",
+                        crate::utils::text::count_label(artist.album_count, "album", "albums"),
+                        crate::utils::text::count_label(artist.track_count, "track", "tracks")
+                    ),
+                    album: None,
+                    artist: Some(artist.clone()),
+                    playlist: None,
+                }));
         }
         for playlist in &results.playlists {
-            self.match_store.append(&glib::BoxedAnyObject::new(NamedWrap {
-                kind: "Playlist",
-                title: playlist.name.clone(),
-                subtitle: format!("{} tracks", playlist.track_count),
-                album: None,
-                artist: None,
-                playlist: Some(playlist.clone()),
-            }));
+            self.match_store
+                .append(&glib::BoxedAnyObject::new(NamedWrap {
+                    kind: "Playlist",
+                    title: playlist.name.clone(),
+                    subtitle: crate::utils::text::count_label(
+                        playlist.track_count,
+                        "track",
+                        "tracks",
+                    ),
+                    album: None,
+                    artist: None,
+                    playlist: Some(playlist.clone()),
+                }));
         }
         fill_store(&self.track_store, &results.tracks);
         if results.is_empty() {
@@ -172,12 +191,24 @@ impl SearchView {
                 .set_description(Some(&format!("Nothing matched “{query}”.")));
             self.stack.set_visible_child_name("empty");
         } else {
+            let track_summary = if results.tracks_truncated {
+                format!(
+                    "Showing {} of {} matching tracks",
+                    results.tracks.len(),
+                    results.track_match_count
+                )
+            } else {
+                crate::utils::text::count_label(results.tracks.len() as i64, "track", "tracks")
+            };
             self.status.set_text(&format!(
-                "{} tracks · {} albums · {} artists · {} playlists",
-                results.tracks.len(),
-                results.albums.len(),
-                results.artists.len(),
-                results.playlists.len()
+                "{track_summary} · {} · {} · {}",
+                crate::utils::text::count_label(results.albums.len() as i64, "album", "albums"),
+                crate::utils::text::count_label(results.artists.len() as i64, "artist", "artists"),
+                crate::utils::text::count_label(
+                    results.playlists.len() as i64,
+                    "playlist",
+                    "playlists"
+                )
             ));
             self.stack.set_visible_child_name("results");
         }
@@ -201,6 +232,12 @@ impl SearchView {
             entry.artist.clone(),
             entry.playlist.clone(),
         ))
+    }
+}
+
+impl Default for SearchView {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

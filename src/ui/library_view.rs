@@ -4,7 +4,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 use crate::models::Track;
-use crate::utils::time::format_ms;
+use crate::utils::time::format_duration_ms;
 
 #[derive(Clone)]
 pub struct LibraryView {
@@ -60,8 +60,12 @@ impl LibraryView {
         let play_btn = action_button("Play", "Play the selected tracks");
         let play_next_btn = action_button("Play Next", "Play the selected tracks next");
         let queue_btn = action_button("Add to Queue", "Add the selected tracks to the queue");
-        let playlist_btn = action_button("Add to Playlist", "Add the selected tracks to a playlist");
-        let favorite_btn = action_button("Favorite", "Add or remove the selected tracks from favorites");
+        let playlist_btn =
+            action_button("Add to Playlist", "Add the selected tracks to a playlist");
+        let favorite_btn = action_button(
+            "Favorite",
+            "Add or remove the selected tracks from favorites",
+        );
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         controls.append(&search);
@@ -113,9 +117,8 @@ impl LibraryView {
             if !query.trim().is_empty() {
                 self.empty.set_icon_name(Some("system-search-symbolic"));
                 self.empty.set_title("No matching tracks");
-                self.empty.set_description(Some(
-                    "Try a different title, artist, or album.",
-                ));
+                self.empty
+                    .set_description(Some("Try a different title, artist, or album."));
             } else if !has_folders {
                 self.empty.set_icon_name(Some("folder-music-symbolic"));
                 self.empty.set_title("Add your music");
@@ -141,6 +144,12 @@ impl LibraryView {
 
     pub fn selected_tracks(&self) -> Vec<Track> {
         selected_tracks(&self.list)
+    }
+}
+
+impl Default for LibraryView {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -307,7 +316,7 @@ pub fn track_factory() -> gtk::SignalListItemFactory {
             }
         }
         if let Some(duration) = find_named::<gtk::Label>(&row, "duration") {
-            duration.set_text(&format_ms(track.duration_ms));
+            duration.set_text(&format_duration_ms(Some(track.duration_ms)));
         }
         if let Some(favorite) = find_named::<gtk::Image>(&row, "favorite") {
             favorite.set_visible(track.favorite);
@@ -348,13 +357,12 @@ pub fn bind_artwork(row: &gtk::Box, path: Option<&str>) {
 }
 
 pub fn empty_page(icon: &str, title: &str, description: &str) -> adw::StatusPage {
-    let page = adw::StatusPage::builder()
+    adw::StatusPage::builder()
         .icon_name(icon)
         .title(title)
         .description(description)
         .vexpand(true)
-        .build();
-    page
+        .build()
 }
 
 pub fn action_button(label: &str, tooltip: &str) -> gtk::Button {

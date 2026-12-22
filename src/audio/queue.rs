@@ -186,11 +186,8 @@ impl Queue {
         } else {
             let current_id = self.current_track().map(|t| t.id);
             self.rebuild_order(false);
-            self.current = current_id.and_then(|id| {
-                self.order
-                    .iter()
-                    .position(|idx| self.tracks[*idx].id == id)
-            });
+            self.current = current_id
+                .and_then(|id| self.order.iter().position(|idx| self.tracks[*idx].id == id));
         }
     }
 
@@ -220,7 +217,10 @@ impl Queue {
         match self.repeat {
             RepeatMode::One => self.current_track().cloned(),
             RepeatMode::All => {
-                let next = self.current.map(|c| (c + 1) % self.order.len()).unwrap_or(0);
+                let next = self
+                    .current
+                    .map(|c| (c + 1) % self.order.len())
+                    .unwrap_or(0);
                 self.current = Some(next);
                 self.current_track().cloned()
             }
@@ -267,11 +267,8 @@ impl Queue {
         let current_id = self.current_track().map(|t| t.id);
         self.tracks.retain(|t| existing.contains(&t.id));
         self.rebuild_order(self.shuffle);
-        self.current = current_id.and_then(|id| {
-            self.order
-                .iter()
-                .position(|idx| self.tracks[*idx].id == id)
-        });
+        self.current =
+            current_id.and_then(|id| self.order.iter().position(|idx| self.tracks[*idx].id == id));
         if self.current.is_none() && !self.order.is_empty() {
             self.current = Some(0);
         }

@@ -89,7 +89,11 @@ impl AlbumView {
             };
             let album = obj.borrow::<AlbumWrap>();
             card.set_widget_name(&format!("pos-{}", item.position()));
-            bind_card_art(&card, album.0.artwork_path.as_deref(), "media-optical-symbolic");
+            bind_card_art(
+                &card,
+                album.0.artwork_path.as_deref(),
+                "media-optical-symbolic",
+            );
             set_card_label(&card, "title", &album.0.name);
             set_card_label(&card, "artist", &album.0.artist);
             let count = if album.0.track_count == 1 {
@@ -206,7 +210,15 @@ impl AlbumView {
             browse_stack,
         }
     }
+}
 
+impl Default for AlbumView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AlbumView {
     pub fn set_albums(&self, albums: &[Album]) {
         self.store.remove_all();
         for album in albums {

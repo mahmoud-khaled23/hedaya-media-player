@@ -3,7 +3,7 @@ use crate::models::{PlaybackState, Track};
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     StateChanged(PlaybackState),
-    TrackChanged(Option<Track>),
+    TrackChanged(Option<Box<Track>>),
     Position { position_ms: u64, duration_ms: u64 },
     EndOfStream,
     Error(String),

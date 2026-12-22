@@ -126,9 +126,7 @@ pub fn search_text_for(title: &str, artist: &str, album: &str, album_artist: &st
 }
 
 fn backfill_search_text(conn: &Connection) -> anyhow::Result<()> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, artist, album, album_artist FROM tracks",
-    )?;
+    let mut stmt = conn.prepare("SELECT id, title, artist, album, album_artist FROM tracks")?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,

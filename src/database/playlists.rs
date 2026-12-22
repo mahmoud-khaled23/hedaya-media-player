@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::database::tracks;
 use crate::database::migrations::fold_search;
+use crate::database::tracks;
 use crate::models::{Playlist, Track};
 use crate::utils::time::now_unix;
 

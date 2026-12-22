@@ -100,7 +100,11 @@ impl CollectionView {
             self.status.set_text(empty_status);
             self.stack.set_visible_child_name("empty");
         } else {
-            self.status.set_text(&format!("{} tracks", tracks.len()));
+            self.status.set_text(&crate::utils::text::count_label(
+                tracks.len() as i64,
+                "track",
+                "tracks",
+            ));
             self.stack.set_visible_child_name("list");
         }
     }

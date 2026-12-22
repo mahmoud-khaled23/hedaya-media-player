@@ -34,7 +34,9 @@ fn favorites_persist_and_cascade() {
     let id = insert(&db, "Star", "Artist", "Album", 10);
     db.with_conn(|conn| favorites::set_favorite(conn, id, true))
         .unwrap();
-    assert!(db.with_conn(|conn| favorites::is_favorite(conn, id)).unwrap());
+    assert!(db
+        .with_conn(|conn| favorites::is_favorite(conn, id))
+        .unwrap());
     let listed = db.with_conn(favorites::list_favorites).unwrap();
     assert_eq!(listed.len(), 1);
     assert!(listed[0].favorite);
@@ -46,7 +48,9 @@ fn favorites_persist_and_cascade() {
 
     db.with_conn(|conn| favorites::set_favorites(conn, &[id], false))
         .unwrap();
-    assert!(!db.with_conn(|conn| favorites::is_favorite(conn, id)).unwrap());
+    assert!(!db
+        .with_conn(|conn| favorites::is_favorite(conn, id))
+        .unwrap());
 
     db.with_conn(|conn| favorites::set_favorite(conn, id, true))
         .unwrap();
@@ -59,9 +63,15 @@ fn playback_history_records_plays_and_ignores_duplicates() {
     let (_dir, db) = temp_db();
     let first = insert(&db, "One", "A", "Album", 1);
     let second = insert(&db, "Two", "B", "Album", 2);
-    assert!(db.with_conn(|conn| history::record_play(conn, first)).unwrap());
-    assert!(!db.with_conn(|conn| history::record_play(conn, first)).unwrap());
-    assert!(db.with_conn(|conn| history::record_play(conn, second)).unwrap());
+    assert!(db
+        .with_conn(|conn| history::record_play(conn, first))
+        .unwrap());
+    assert!(!db
+        .with_conn(|conn| history::record_play(conn, first))
+        .unwrap());
+    assert!(db
+        .with_conn(|conn| history::record_play(conn, second))
+        .unwrap());
     assert_eq!(db.with_conn(history::history_count).unwrap(), 2);
 
     let recent = db
@@ -87,7 +97,9 @@ fn recently_added_orders_by_date_and_respects_limit() {
     insert(&db, "Old", "A", "Album", 10);
     insert(&db, "Mid", "A", "Album", 20);
     insert(&db, "New", "A", "Album", 30);
-    let recent = db.with_conn(|conn| tracks::recently_added(conn, 2)).unwrap();
+    let recent = db
+        .with_conn(|conn| tracks::recently_added(conn, 2))
+        .unwrap();
     assert_eq!(recent.len(), 2);
     assert_eq!(recent[0].title, "New");
     assert_eq!(recent[1].title, "Mid");
@@ -113,12 +125,114 @@ fn search_is_unicode_case_insensitive_across_library_and_playlists() {
         .unwrap();
     assert_eq!(artist.len(), 1);
 
+    let albums = db
+        .with_conn(|conn| tracks::list_albums(conn, "NUIT"))
+        .unwrap();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].name, "Nuit");
+    let artists = db
+        .with_conn(|conn| tracks::list_artists(conn, "ÉDITH"))
+        .unwrap();
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].name, "Édith");
+    let title_albums = db
+        .with_conn(|conn| tracks::list_albums(conn, "café"))
+        .unwrap();
+    assert!(title_albums.is_empty());
+
     let results = search_all(&db, "مساء").unwrap();
     assert_eq!(results.playlists.len(), 1);
     assert_eq!(results.playlists[0].id, playlist);
 
     let empty = search_all(&db, "no-such-track").unwrap();
     assert!(empty.is_empty());
+}
+
+#[test]
+fn search_matches_album_artist_and_playlist_metadata() {
+    let (_dir, db) = temp_db();
+    insert(
+        &db,
+        "Blue Monday",
+        "New Order",
+        "Power, Corruption & Lies",
+        1,
+    );
+    insert(&db, "Other Song", "Someone Else", "Elsewhere", 2);
+    let playlist = db
+        .with_conn(|conn| playlists::create_playlist(conn, "Road Trip"))
+        .unwrap();
+
+    let title_only = search_all(&db, "Monday").unwrap();
+    assert_eq!(title_only.tracks.len(), 1);
+    assert_eq!(title_only.tracks[0].title, "Blue Monday");
+    assert!(title_only.artists.is_empty());
+    assert!(title_only.albums.is_empty());
+    assert!(title_only.playlists.is_empty());
+
+    let artist = search_all(&db, "new order").unwrap();
+    assert_eq!(artist.artists.len(), 1);
+    assert_eq!(artist.artists[0].name, "New Order");
+    assert_eq!(artist.artists[0].track_count, 1);
+    assert_eq!(artist.albums.len(), 1);
+    assert_eq!(artist.albums[0].name, "Power, Corruption & Lies");
+    assert!(artist
+        .artists
+        .iter()
+        .all(|item| item.name != "Someone Else"));
+
+    let album = search_all(&db, "corruption").unwrap();
+    assert_eq!(album.albums.len(), 1);
+    assert_eq!(album.albums[0].name, "Power, Corruption & Lies");
+    assert_eq!(album.albums[0].track_count, 1);
+    assert!(album.artists.is_empty());
+
+    let playlist_hit = search_all(&db, "road").unwrap();
+    assert_eq!(playlist_hit.playlists.len(), 1);
+    assert_eq!(playlist_hit.playlists[0].id, playlist);
+    assert!(playlist_hit.tracks.is_empty());
+
+    let unicode_album = db
+        .with_conn(|conn| tracks::list_albums(conn, "CORRUPTION"))
+        .unwrap();
+    assert_eq!(unicode_album.len(), 1);
+
+    let blank = search_all(&db, "   ").unwrap();
+    assert!(blank.is_empty());
+    assert_eq!(blank.track_match_count, 0);
+    assert!(!blank.tracks_truncated);
+
+    let empty_query = search_all(&db, "").unwrap();
+    assert!(empty_query.is_empty());
+    assert_eq!(empty_query.track_match_count, 0);
+    assert!(!empty_query.tracks_truncated);
+
+    let missing = search_all(&db, "no-such-result").unwrap();
+    assert!(missing.is_empty());
+}
+
+#[test]
+fn search_reports_when_track_results_are_limited() {
+    let (_dir, db) = temp_db();
+    for index in 0..201 {
+        insert(
+            &db,
+            &format!("Match {index:03}"),
+            "Limit Artist",
+            "Limit Album",
+            index,
+        );
+    }
+    let results = search_all(&db, "Match").unwrap();
+    assert_eq!(results.track_match_count, 201);
+    assert_eq!(results.tracks.len(), 200);
+    assert!(results.tracks_truncated);
+    assert!(results.albums.is_empty());
+    assert!(results.artists.is_empty());
+
+    let albums = search_all(&db, "Limit Album").unwrap();
+    assert_eq!(albums.albums.len(), 1);
+    assert_eq!(albums.albums[0].track_count, 201);
 }
 
 #[test]
@@ -201,7 +315,9 @@ fn removing_tracks_and_folders_leaves_files_alone() {
     let file = music.join("stay.wav");
     write_wav(&file, 440.0, 0.2);
     let (_db_dir, db) = temp_db();
-    Scanner::new(db.clone()).scan_folder(&music, |_| {}).unwrap();
+    Scanner::new(db.clone())
+        .scan_folder(&music, |_| {})
+        .unwrap();
     let track = db
         .with_conn(|conn| tracks::list_tracks(conn, "", TrackSort::Title))
         .unwrap()
@@ -212,19 +328,21 @@ fn removing_tracks_and_folders_leaves_files_alone() {
     assert!(file.exists());
     assert_eq!(db.with_conn(tracks::count_tracks).unwrap(), 0);
 
-    Scanner::new(db.clone()).scan_folder(&music, |_| {}).unwrap();
+    Scanner::new(db.clone())
+        .scan_folder(&music, |_| {})
+        .unwrap();
     assert_eq!(db.with_conn(tracks::count_tracks).unwrap(), 0);
     assert!(file.exists());
 
     db.with_conn(tracks::restore_exclusions).unwrap();
-    Scanner::new(db.clone()).scan_folder(&music, |_| {}).unwrap();
+    Scanner::new(db.clone())
+        .scan_folder(&music, |_| {})
+        .unwrap();
     assert_eq!(db.with_conn(tracks::count_tracks).unwrap(), 1);
 
     let folder = music.canonicalize().unwrap();
-    db.with_conn(|conn| {
-        tracks::remove_folder_from_library(conn, &folder.to_string_lossy())
-    })
-    .unwrap();
+    db.with_conn(|conn| tracks::remove_folder_from_library(conn, &folder.to_string_lossy()))
+        .unwrap();
     assert!(music.exists());
     assert!(file.exists());
     assert_eq!(db.with_conn(tracks::count_tracks).unwrap(), 0);
@@ -259,12 +377,8 @@ fn drop_classification_and_payloads() {
     std::fs::write(&text, b"nope").unwrap();
     let missing = root.path().join("gone.mp3");
 
-    let classified = classify_drop_paths(&[
-        music.clone(),
-        audio.clone(),
-        text.clone(),
-        missing.clone(),
-    ]);
+    let classified =
+        classify_drop_paths(&[music.clone(), audio.clone(), text.clone(), missing.clone()]);
     assert_eq!(classified[0].kind, DropKind::Folder);
     assert_eq!(classified[1].kind, DropKind::AudioFile);
     assert_eq!(classified[2].kind, DropKind::Unsupported);

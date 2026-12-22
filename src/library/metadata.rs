@@ -16,7 +16,11 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
 pub fn is_supported_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| SUPPORTED_EXTENSIONS.iter().any(|s| e.eq_ignore_ascii_case(s)))
+        .map(|e| {
+            SUPPORTED_EXTENSIONS
+                .iter()
+                .any(|s| e.eq_ignore_ascii_case(s))
+        })
         .unwrap_or(false)
 }
 
@@ -44,9 +48,7 @@ pub fn read_track(path: &Path) -> anyhow::Result<Track> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let file_size = meta.len() as i64;
-    let abs = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf());
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let path_str = abs.to_string_lossy().to_string();
 
     let mut title = fallback_title(&abs);
@@ -87,7 +89,11 @@ pub fn read_track(path: &Path) -> anyhow::Result<Track> {
                         album,
                         path_str
                     );
-                    match artwork::cache_artwork(&key, picture.data(), picture.mime_type().map(|m| m.as_str())) {
+                    match artwork::cache_artwork(
+                        &key,
+                        picture.data(),
+                        picture.mime_type().map(|m| m.as_str()),
+                    ) {
                         Ok(cached) => artwork_path = Some(cached.to_string_lossy().to_string()),
                         Err(err) => tracing::warn!("artwork cache failed for {path_str}: {err}"),
                     }

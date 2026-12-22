@@ -27,6 +27,7 @@ impl ArtistView {
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Filter artists"));
         search.set_hexpand(true);
+        search.set_tooltip_text(Some("Filter artists by name"));
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::SingleSelection::new(Some(store.clone()));
@@ -83,8 +84,9 @@ impl ArtistView {
             }
             if let Some(meta) = child_named::<gtk::Label>(&row, "meta") {
                 meta.set_text(&format!(
-                    "{} albums · {} tracks",
-                    artist.0.album_count, artist.0.track_count
+                    "{} · {}",
+                    crate::utils::text::count_label(artist.0.album_count, "album", "albums"),
+                    crate::utils::text::count_label(artist.0.track_count, "track", "tracks")
                 ));
             }
         });
@@ -198,8 +200,9 @@ impl ArtistView {
     pub fn show_artist(&self, artist: &Artist, tracks: &[Track]) {
         self.detail_title.set_text(&artist.name);
         self.detail_meta.set_text(&format!(
-            "{} albums · {} tracks",
-            artist.album_count, artist.track_count
+            "{} · {}",
+            crate::utils::text::count_label(artist.album_count, "album", "albums"),
+            crate::utils::text::count_label(artist.track_count, "track", "tracks")
         ));
         fill_store(&self.detail_store, tracks);
         self.widget.set_visible_child_name("detail");
@@ -225,6 +228,12 @@ impl ArtistView {
     pub fn queue_artist_button(&self) -> Option<gtk::Button> {
         let detail = self.widget.child_by_name("detail")?;
         find_button(&detail, "queue-artist")
+    }
+}
+
+impl Default for ArtistView {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

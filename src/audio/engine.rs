@@ -28,6 +28,10 @@ pub struct AudioEngine {
     volume: f64,
     bus_watch: Option<gst::bus::BusWatchGuard>,
     eos_flag: Arc<AtomicBool>,
+    error_flag: Arc<AtomicBool>,
+    accept_errors: Arc<AtomicBool>,
+    provisional_error: Arc<AtomicBool>,
+    arm_errors_after_polls: u8,
 }
 
 impl AudioEngine {
@@ -83,6 +87,10 @@ impl AudioEngine {
             volume: 1.0,
             bus_watch: None,
             eos_flag: Arc::new(AtomicBool::new(false)),
+            error_flag: Arc::new(AtomicBool::new(false)),
+            accept_errors: Arc::new(AtomicBool::new(true)),
+            provisional_error: Arc::new(AtomicBool::new(false)),
+            arm_errors_after_polls: 0,
         };
         engine.attach_bus_watch()?;
         engine.set_volume(1.0);
@@ -128,9 +136,7 @@ impl AudioEngine {
         }
         let uri = file_uri(std::path::Path::new(&track.path))?;
         self.set_state(PlaybackState::Loading);
-        self.shared
-            .generation
-            .fetch_add(1, Ordering::SeqCst);
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut current) = self.shared.current_track.lock() {
             *current = Some(track.clone());
         }
@@ -138,12 +144,38 @@ impl AudioEngine {
             *pending = None;
         }
 
-        let _ = self.playbin.set_state(gst::State::Ready);
+        // Drop errors from the previous stream and fully reset playbin so a
+        // later valid track can start after a pipeline error.
+        self.accept_errors.store(false, Ordering::SeqCst);
+        self.provisional_error.store(false, Ordering::SeqCst);
+        self.arm_errors_after_polls = 0;
+        let _ = self.playbin.set_state(gst::State::Null);
+        // The GTK main loop already owns the default context while it handles
+        // playback commands. Iterating it here re-enters the loop and panics.
+        // Tests run outside that loop, so they can flush pending bus messages
+        // before the next track starts.
+        let ctx = glib::MainContext::default();
+        let drained = if ctx.is_owner() {
+            false
+        } else {
+            while ctx.pending() {
+                let _ = ctx.iteration(false);
+            }
+            true
+        };
+        self.error_flag.store(false, Ordering::SeqCst);
         self.playbin.set_property("uri", &uri);
         self.playbin
             .set_state(gst::State::Playing)
             .map_err(|e| anyhow::anyhow!("failed to start playback: {e}"))?;
-        self.emit(EngineEvent::TrackChanged(Some(track.clone())));
+        if drained {
+            self.accept_errors.store(true, Ordering::SeqCst);
+        } else {
+            // Let the running main loop deliver reset errors before they can be
+            // attributed to this track. poll() arms acceptance afterwards.
+            self.arm_errors_after_polls = 2;
+        }
+        self.emit(EngineEvent::TrackChanged(Some(Box::new(track.clone()))));
         Ok(())
     }
 
@@ -170,9 +202,21 @@ impl AudioEngine {
     }
 
     pub fn stop(&mut self) -> anyhow::Result<()> {
+        self.arm_errors_after_polls = 0;
+        self.provisional_error.store(false, Ordering::SeqCst);
+        self.accept_errors.store(true, Ordering::SeqCst);
         self.arm_next(None);
+        // about-to-finish can replace the playbin URI with the next track
+        // before that stream starts. Cancel that hand-off so Play resumes the
+        // track that was actually stopped.
+        if let Ok(mut pending) = self.shared.pending_transition.lock() {
+            *pending = None;
+        }
         let _ = self.playbin.set_state(gst::State::Ready);
-        if self.current_track().is_some() {
+        if let Some(track) = self.current_track() {
+            if let Ok(uri) = file_uri(std::path::Path::new(&track.path)) {
+                self.playbin.set_property("uri", &uri);
+            }
             self.set_state(PlaybackState::Stopped);
         } else {
             self.set_state(PlaybackState::Idle);
@@ -180,7 +224,30 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// Drop the loaded stream and its track identity.
+    ///
+    /// Used when the queue no longer has a current item, so display,
+    /// persistence, and restore cannot keep an obsolete engine track.
+    pub fn unload(&mut self) -> anyhow::Result<()> {
+        self.arm_errors_after_polls = 0;
+        self.provisional_error.store(false, Ordering::SeqCst);
+        self.accept_errors.store(true, Ordering::SeqCst);
+        self.arm_next(None);
+        if let Ok(mut current) = self.shared.current_track.lock() {
+            *current = None;
+        }
+        if let Ok(mut pending) = self.shared.pending_transition.lock() {
+            *pending = None;
+        }
+        let _ = self.playbin.set_state(gst::State::Ready);
+        self.set_state(PlaybackState::Idle);
+        Ok(())
+    }
+
     pub fn seek_ms(&mut self, position_ms: u64) -> anyhow::Result<()> {
+        if !self.state.is_active() {
+            anyhow::bail!("seek unavailable");
+        }
         let pos = gst::ClockTime::from_mseconds(position_ms);
         self.playbin
             .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, pos)
@@ -206,14 +273,30 @@ impl AudioEngine {
         self.playbin
             .query_duration::<gst::ClockTime>()
             .map(|t| t.mseconds())
-            .unwrap_or_else(|| {
-                self.current_track()
-                    .map(|t| t.duration_ms)
-                    .unwrap_or(0)
-            })
+            .unwrap_or_else(|| self.current_track().map(|t| t.duration_ms).unwrap_or(0))
     }
 
     pub fn poll(&mut self) {
+        if self.arm_errors_after_polls > 0 {
+            self.arm_errors_after_polls -= 1;
+            // Pending Playing is not enough: a stream that already failed can
+            // still report a pending transition. Only a reached Playing/Paused
+            // state means a provisional reset error can be ignored.
+            let playing = self.pipeline_has_started();
+            if playing || self.arm_errors_after_polls == 0 {
+                let provisional = self.provisional_error.swap(false, Ordering::SeqCst);
+                self.arm_errors_after_polls = 0;
+                self.accept_errors.store(true, Ordering::SeqCst);
+                if provisional && !playing {
+                    self.error_flag.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        if self.take_error() {
+            let _ = self.playbin.set_state(gst::State::Ready);
+            self.set_state(PlaybackState::Error);
+            return;
+        }
         if matches!(self.state, PlaybackState::Playing | PlaybackState::Loading) {
             if self.state == PlaybackState::Loading {
                 let (_, current, _) = self.playbin.state(gst::ClockTime::ZERO);
@@ -227,6 +310,15 @@ impl AudioEngine {
 
     pub fn take_eos(&self) -> bool {
         self.eos_flag.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn take_error(&self) -> bool {
+        self.error_flag.swap(false, Ordering::SeqCst)
+    }
+
+    fn pipeline_has_started(&self) -> bool {
+        let (_, current, _) = self.playbin.state(gst::ClockTime::ZERO);
+        matches!(current, gst::State::Playing | gst::State::Paused)
     }
 
     fn emit_position(&self) {
@@ -257,6 +349,9 @@ impl AudioEngine {
         let tx = self.event_tx.clone();
         let playbin = self.playbin.clone();
         let eos_flag = self.eos_flag.clone();
+        let error_flag = self.error_flag.clone();
+        let accept_errors = self.accept_errors.clone();
+        let provisional_error = self.provisional_error.clone();
         let shared = self.shared.clone();
 
         let guard = bus.add_watch_local(move |_, msg| {
@@ -275,9 +370,14 @@ impl AudioEngine {
                         .unwrap_or_default();
                     let message = friendly_playback_error(&detail, &debug_info, &shared);
                     tracing::error!("GStreamer error: {detail} ({debug_info})");
-                    let _ = playbin.set_state(gst::State::Ready);
-                    let _ = tx.send_blocking(EngineEvent::Error(message));
-                    let _ = tx.send_blocking(EngineEvent::StateChanged(PlaybackState::Error));
+                    if accept_errors.load(Ordering::SeqCst) {
+                        error_flag.store(true, Ordering::SeqCst);
+                        let _ = playbin.set_state(gst::State::Ready);
+                        let _ = tx.send_blocking(EngineEvent::Error(message));
+                        let _ = tx.send_blocking(EngineEvent::StateChanged(PlaybackState::Error));
+                    } else {
+                        provisional_error.store(true, Ordering::SeqCst);
+                    }
                 }
                 MessageView::StateChanged(state)
                     if state.src().map(|s| s == &playbin).unwrap_or(false) =>
@@ -292,7 +392,9 @@ impl AudioEngine {
                             if let Ok(mut current) = shared.current_track.lock() {
                                 *current = Some(track.clone());
                             }
-                            let _ = tx.send_blocking(EngineEvent::TrackChanged(Some(track.clone())));
+                            let _ = tx.send_blocking(EngineEvent::TrackChanged(Some(Box::new(
+                                track.clone(),
+                            ))));
                             let _ = tx.send_blocking(EngineEvent::GaplessTransition {
                                 from_id: None,
                                 to_id: track.id,

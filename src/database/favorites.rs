@@ -23,7 +23,11 @@ pub fn set_favorite(conn: &Connection, track_id: i64, favorite: bool) -> anyhow:
     Ok(())
 }
 
-pub fn set_favorites(conn: &Connection, track_ids: &[i64], favorite: bool) -> anyhow::Result<usize> {
+pub fn set_favorites(
+    conn: &Connection,
+    track_ids: &[i64],
+    favorite: bool,
+) -> anyhow::Result<usize> {
     let tx = conn.unchecked_transaction()?;
     let mut changed = 0usize;
     for track_id in track_ids {

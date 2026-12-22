@@ -12,6 +12,10 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::audio::events::{EngineEvent, PlayerCommand};
+use crate::audio::restore_position::{
+    decide_seek, engine_can_seek, mpris_can_seek, pending_from_saved, persisted_position_ms,
+    previous_action, restored_after_previous, PendingRestore, PreviousAction,
+};
 use crate::audio::PlaybackController;
 use crate::config::{APP_ID, APP_NAME, POSITION_POLL_MS};
 use crate::database::favorites;
@@ -47,7 +51,7 @@ struct AppState {
     library_tracks: Vec<Track>,
     current_playlist: Option<i64>,
     seeking: bool,
-    restored_position_ms: u64,
+    pending_restore: PendingRestore,
     search_section: String,
 }
 
@@ -92,6 +96,7 @@ pub fn run_application() -> anyhow::Result<()> {
         }
         if let Err(err) = build_window(app) {
             tracing::error!("failed to create Hedaya window: {err:#}");
+            show_startup_error(app, &err);
         }
     });
 
@@ -145,7 +150,7 @@ fn build_window(app: &adw::Application) -> anyhow::Result<()> {
         library_tracks: Vec::new(),
         current_playlist: None,
         seeking: false,
-        restored_position_ms: 0,
+        pending_restore: PendingRestore::none(),
         search_section: "library".into(),
     }));
 
@@ -156,6 +161,7 @@ fn build_window(app: &adw::Application) -> anyhow::Result<()> {
     refresh_all(&widgets, &state);
     restore_window(&widgets, &state);
     maybe_first_run(&widgets, &state);
+    push_mpris(&state);
 
     let widgets_events = widgets.clone();
     let state_events = state.clone();
@@ -176,18 +182,19 @@ fn build_window(app: &adw::Application) -> anyhow::Result<()> {
     let widgets_poll = widgets.clone();
     let state_poll = state.clone();
     glib::timeout_add_local(Duration::from_millis(POSITION_POLL_MS as u64), move || {
-        let active = {
+        let (active, errored) = {
             let mut st = state_poll.borrow_mut();
-            let active = matches!(
-                st.playback.state(),
-                PlaybackState::Playing | PlaybackState::Loading
-            );
-            if active {
-                st.playback.poll();
-            }
-            active
+            st.playback.poll();
+            let state = st.playback.state();
+            (
+                matches!(state, PlaybackState::Playing | PlaybackState::Loading),
+                state == PlaybackState::Error,
+            )
         };
         if active {
+            apply_restored_position(&state_poll);
+            sync_playback_ui(&widgets_poll, &state_poll);
+        } else if errored {
             sync_playback_ui(&widgets_poll, &state_poll);
         }
         glib::ControlFlow::Continue
@@ -270,7 +277,9 @@ fn build_widgets(app: &adw::Application) -> Widgets {
 
     let global_search = gtk::SearchEntry::new();
     global_search.set_placeholder_text(Some("Search music"));
-    global_search.set_tooltip_text(Some("Search tracks, albums, artists, and playlists (Ctrl+F)"));
+    global_search.set_tooltip_text(Some(
+        "Search tracks, albums, artists, and playlists (Ctrl+F)",
+    ));
     global_search.set_hexpand(true);
     global_search.set_widget_name("global-search");
     global_search.set_width_chars(28);
@@ -776,14 +785,17 @@ fn connect_playlists(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
-        widgets.playlists.add_queue_button.connect_clicked(move |_| {
-            if let Some(id) = state_c.borrow().current_playlist {
-                match db_call(&state_c, |conn| playlists::playlist_tracks(conn, id)) {
-                    Ok(tracks) => enqueue_tracks(&widgets_c, &state_c, tracks),
-                    Err(err) => show_error(&widgets_c, &err.to_string()),
+        widgets
+            .playlists
+            .add_queue_button
+            .connect_clicked(move |_| {
+                if let Some(id) = state_c.borrow().current_playlist {
+                    match db_call(&state_c, |conn| playlists::playlist_tracks(conn, id)) {
+                        Ok(tracks) => enqueue_tracks(&widgets_c, &state_c, tracks),
+                        Err(err) => show_error(&widgets_c, &err.to_string()),
+                    }
                 }
-            }
-        });
+            });
     }
     {
         let widgets_c = widgets.clone();
@@ -825,6 +837,7 @@ fn connect_queue(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         let state_c = state.clone();
         widgets.queue.clear.connect_clicked(move |_| {
             state_c.borrow_mut().playback.clear_queue();
+            reconcile_pending_restore(&state_c);
             refresh_queue(&widgets_c, &state_c);
             sync_playback_ui(&widgets_c, &state_c);
         });
@@ -842,6 +855,7 @@ fn connect_queue(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
                     .playback
                     .remove_queue_index(index as usize);
             }
+            reconcile_pending_restore(&state_c);
             refresh_queue(&widgets_c, &state_c);
             sync_playback_ui(&widgets_c, &state_c);
         });
@@ -852,10 +866,10 @@ fn connect_queue(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         widgets.queue.up.connect_clicked(move |_| {
             if let Some(index) = widgets_c.queue.selected_index() {
                 if index > 0 {
-                    state_c.borrow_mut().playback.move_queue_item(
-                        index as usize,
-                        index as usize - 1,
-                    );
+                    state_c
+                        .borrow_mut()
+                        .playback
+                        .move_queue_item(index as usize, index as usize - 1);
                     refresh_queue(&widgets_c, &state_c);
                 }
             }
@@ -868,10 +882,10 @@ fn connect_queue(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
             if let Some(index) = widgets_c.queue.selected_index() {
                 let len = state_c.borrow().playback.queue.len();
                 if (index as usize) + 1 < len {
-                    state_c.borrow_mut().playback.move_queue_item(
-                        index as usize,
-                        index as usize + 1,
-                    );
+                    state_c
+                        .borrow_mut()
+                        .playback
+                        .move_queue_item(index as usize, index as usize + 1);
                     refresh_queue(&widgets_c, &state_c);
                 }
             }
@@ -934,10 +948,17 @@ fn connect_folders(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
                         {
                             Ok(removed) => {
                                 widgets_c.toast.add_toast(adw::Toast::new(&format!(
-                                    "Folder removed from library scanning. {removed} tracks left the library. Files were not deleted."
+                                    "Folder removed from library scanning. {} left the library. Files were not deleted.",
+                                    crate::utils::text::count_label(
+                                        removed as i64,
+                                        "track",
+                                        "tracks"
+                                    )
                                 )));
                                 state_c.borrow_mut().playback.drop_missing_tracks();
+                                reconcile_pending_restore(&state_c);
                                 refresh_all(&widgets_c, &state_c);
+                                sync_playback_ui(&widgets_c, &state_c);
                             }
                             Err(err) => show_error(&widgets_c, &err.to_string()),
                         }
@@ -953,7 +974,12 @@ fn connect_folders(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
             match db_call(&state_c, tracks::restore_exclusions) {
                 Ok(count) => {
                     widgets_c.toast.add_toast(adw::Toast::new(&format!(
-                        "Restored {count} removed tracks for the next scan"
+                        "Restored {} for the next scan",
+                        crate::utils::text::count_label(
+                            count as i64,
+                            "removed track",
+                            "removed tracks"
+                        )
                     )));
                     rescan_all(&widgets_c, &state_c);
                 }
@@ -979,7 +1005,8 @@ fn connect_playback_bar(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.bar.next.connect_clicked(move |_| {
-            let _ = state_c.borrow_mut().playback.next();
+            let _ = state_c.borrow_mut().playback.next_track();
+            reconcile_pending_restore(&state_c);
             sync_playback_ui(&widgets_c, &state_c);
         });
     }
@@ -987,20 +1014,19 @@ fn connect_playback_bar(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.bar.prev.connect_clicked(move |_| {
-            let _ = state_c.borrow_mut().playback.previous();
+            handle_previous(&state_c);
             sync_playback_ui(&widgets_c, &state_c);
         });
     }
     {
         let state_c = state.clone();
+        let widgets_c = widgets.clone();
         widgets.bar.seek.connect_change_value(move |_, _, value| {
             state_c.borrow_mut().seeking = true;
             let position = value.max(0.0) as u64;
-            let _ = state_c.borrow_mut().playback.seek_ms(position);
-            if let Some(mpris) = state_c.borrow().mpris.as_ref() {
-                mpris.notify_seeked(position);
-            }
+            request_seek(&state_c, position);
             state_c.borrow_mut().seeking = false;
+            sync_playback_ui(&widgets_c, &state_c);
             glib::Propagation::Proceed
         });
     }
@@ -1107,11 +1133,12 @@ fn connect_shortcuts(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
                 return glib::Propagation::Proceed;
             }
             ShortcutAction::Next => {
-                let _ = state_c.borrow_mut().playback.next();
+                let _ = state_c.borrow_mut().playback.next_track();
+                reconcile_pending_restore(&state_c);
                 sync_playback_ui(&widgets_c, &state_c);
             }
             ShortcutAction::Previous => {
-                let _ = state_c.borrow_mut().playback.previous();
+                handle_previous(&state_c);
                 sync_playback_ui(&widgets_c, &state_c);
             }
             ShortcutAction::VolumeUp => adjust_volume(&widgets_c, &state_c, 0.05),
@@ -1257,7 +1284,11 @@ fn connect_dnd(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
             let Ok(files) = value.get::<gdk::FileList>() else {
                 return false;
             };
-            let paths: Vec<PathBuf> = files.files().into_iter().filter_map(|file| file.path()).collect();
+            let paths: Vec<PathBuf> = files
+                .files()
+                .into_iter()
+                .filter_map(|file| file.path())
+                .collect();
             handle_dropped_paths(&widgets_c, &state_c, paths);
             true
         });
@@ -1268,7 +1299,7 @@ fn connect_dnd(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
-        playlist_drop.connect_drop(move |_, value, x, y| {
+        playlist_drop.connect_drop(move |target, value, x, y| {
             let Ok(payload) = value.get::<String>() else {
                 return false;
             };
@@ -1280,7 +1311,14 @@ fn connect_dnd(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
             {
                 state_c.borrow().current_playlist
             } else {
-                position_at(widgets_c.playlists.list.upcast_ref(), x, y)
+                target
+                    .widget()
+                    .and_then(|source| {
+                        translated_position(&source, widgets_c.playlists.list.upcast_ref(), x, y)
+                    })
+                    .and_then(|(list_x, list_y)| {
+                        position_at(widgets_c.playlists.list.upcast_ref(), list_x, list_y)
+                    })
                     .and_then(|pos| widgets_c.playlists.playlist_at(pos))
                     .map(|playlist| playlist.id)
             };
@@ -1290,11 +1328,14 @@ fn connect_dnd(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
                     .add_toast(adw::Toast::new("Drop tracks onto a playlist"));
                 return false;
             };
-            match db_call(&state_c, |conn| playlists::add_tracks(conn, playlist_id, &ids)) {
+            match db_call(&state_c, |conn| {
+                playlists::add_tracks(conn, playlist_id, &ids)
+            }) {
                 Ok(added) => {
-                    widgets_c
-                        .toast
-                        .add_toast(adw::Toast::new(&format!("Added {added} tracks to playlist")));
+                    widgets_c.toast.add_toast(adw::Toast::new(&format!(
+                        "Added {} to playlist",
+                        crate::utils::text::count_label(added as i64, "track", "tracks")
+                    )));
                     refresh_playlists(&widgets_c, &state_c);
                     if state_c.borrow().current_playlist == Some(playlist_id) {
                         open_playlist_id(&widgets_c, &state_c, playlist_id);
@@ -1310,26 +1351,32 @@ fn connect_dnd(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
     }
     widgets.playlists.widget.add_controller(playlist_drop);
 
-    let queue_drop = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    let queue_drop = gtk::DropTarget::new(
+        glib::Type::STRING,
+        gdk::DragAction::COPY | gdk::DragAction::MOVE,
+    );
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
-        queue_drop.connect_drop(move |_, value, x, y| {
+        queue_drop.connect_drop(move |target, value, x, y| {
             let Ok(payload) = value.get::<String>() else {
                 return false;
             };
             match decode_drag_payload(&payload) {
                 Some(DragPayload::QueueIndex(from)) => {
                     let len = state_c.borrow().playback.queue.len();
-                    if len == 0 {
+                    if len == 0 || from >= len {
                         return false;
                     }
-                    let to = position_at(widgets_c.queue.list.upcast_ref(), x, y)
-                        .map(|pos| pos as usize)
-                        .unwrap_or(len - 1)
-                        .min(len - 1);
-                    state_c.borrow_mut().playback.move_queue_item(from, to);
-                    refresh_queue(&widgets_c, &state_c);
+                    let Some(to) = target.widget().and_then(|source| {
+                        queue_drop_index(&source, widgets_c.queue.list.upcast_ref(), x, y, len)
+                    }) else {
+                        return false;
+                    };
+                    if from != to {
+                        state_c.borrow_mut().playback.move_queue_item(from, to);
+                        refresh_queue(&widgets_c, &state_c);
+                    }
                     true
                 }
                 Some(DragPayload::Tracks(ids)) => {
@@ -1351,7 +1398,11 @@ fn connect_dnd(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
     widgets.queue.widget.add_controller(queue_drop);
 }
 
-fn tracks_for_kind(widgets: &Widgets, state: &Rc<RefCell<AppState>>, kind: TrackListKind) -> Vec<Track> {
+fn tracks_for_kind(
+    widgets: &Widgets,
+    state: &Rc<RefCell<AppState>>,
+    kind: TrackListKind,
+) -> Vec<Track> {
     match kind {
         TrackListKind::Library => {
             if widgets.library.search.text().trim().is_empty() {
@@ -1492,6 +1543,7 @@ fn show_track_menu(
                         .playback
                         .remove_queue_index(index as usize);
                 }
+                reconcile_pending_restore(&state);
                 refresh_queue(&widgets, &state);
                 sync_playback_ui(&widgets, &state);
             }
@@ -1729,9 +1781,13 @@ fn play_tracks_now(
             .add_toast(adw::Toast::new("Select a track first"));
         return;
     }
+    // Starting a chosen track is a new playback request, so the saved resume
+    // point does not carry over even when the same track is selected again.
+    state.borrow_mut().pending_restore = PendingRestore::none();
     if let Err(err) = state.borrow_mut().playback.play_tracks(tracks, start_id) {
         show_error(widgets, &err.to_string());
     }
+    reconcile_pending_restore(state);
     refresh_queue(widgets, state);
     refresh_recent(widgets, state);
     sync_playback_ui(widgets, state);
@@ -1746,9 +1802,7 @@ fn play_next_tracks(widgets: &Widgets, state: &Rc<RefCell<AppState>>, tracks: Ve
     }
     state.borrow_mut().playback.play_next_many(tracks);
     refresh_queue(widgets, state);
-    widgets
-        .toast
-        .add_toast(adw::Toast::new("Playing next"));
+    widgets.toast.add_toast(adw::Toast::new("Playing next"));
 }
 
 fn enqueue_tracks(widgets: &Widgets, state: &Rc<RefCell<AppState>>, tracks: Vec<Track>) {
@@ -1761,9 +1815,10 @@ fn enqueue_tracks(widgets: &Widgets, state: &Rc<RefCell<AppState>>, tracks: Vec<
     let count = tracks.len();
     state.borrow_mut().playback.enqueue(tracks);
     refresh_queue(widgets, state);
-    widgets
-        .toast
-        .add_toast(adw::Toast::new(&format!("Added {count} tracks to the queue")));
+    widgets.toast.add_toast(adw::Toast::new(&format!(
+        "Added {} to the queue",
+        crate::utils::text::count_label(count as i64, "track", "tracks")
+    )));
 }
 
 fn toggle_favorites(widgets: &Widgets, state: &Rc<RefCell<AppState>>, tracks: Vec<Track>) {
@@ -1806,7 +1861,8 @@ fn confirm_remove_tracks(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>, t
         widgets,
         "Remove from Library",
         &format!(
-            "Remove {count} track(s) from the library? The music files will stay on disk."
+            "Remove {} from the library? The music files will stay on disk.",
+            crate::utils::text::count_label(count as i64, "track", "tracks")
         ),
         "Remove",
         {
@@ -1814,13 +1870,17 @@ fn confirm_remove_tracks(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>, t
             let state = state.clone();
             move || {
                 let ids: Vec<i64> = tracks.iter().map(|track| track.id).collect();
-                match db_call(&state, |conn| tracks::remove_tracks_from_library(conn, &ids)) {
+                match db_call(&state, |conn| {
+                    tracks::remove_tracks_from_library(conn, &ids)
+                }) {
                     Ok(removed) => {
                         state.borrow_mut().playback.drop_missing_tracks();
+                        reconcile_pending_restore(&state);
                         refresh_all(&widgets, &state);
                         sync_playback_ui(&widgets, &state);
                         widgets.toast.add_toast(adw::Toast::new(&format!(
-                            "Removed {removed} tracks from the library. Files were not deleted."
+                            "Removed {} from the library. Files were not deleted.",
+                            crate::utils::text::count_label(removed as i64, "track", "tracks")
                         )));
                     }
                     Err(err) => show_error(&widgets, &err.to_string()),
@@ -1833,10 +1893,17 @@ fn confirm_remove_tracks(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>, t
 fn handle_engine_event(widgets: &Widgets, state: &Rc<RefCell<AppState>>, event: EngineEvent) {
     match event {
         EngineEvent::TrackChanged(track) => {
-            if let Some(track) = track.as_ref() {
-                state.borrow_mut().playback.on_track_changed_from_engine(track);
+            if let Some(track) = track.as_deref() {
+                state
+                    .borrow_mut()
+                    .playback
+                    .on_track_changed_from_engine(track);
             }
-            widgets.bar.set_track(track.as_ref());
+            // Keep a pending restore when the engine reports the original track.
+            // A genuine identity change drops that position before the new track
+            // can display, apply, or save it.
+            reconcile_pending_restore(state);
+            widgets.bar.set_track(track.as_deref());
             refresh_queue(widgets, state);
             refresh_recent(widgets, state);
         }
@@ -1848,7 +1915,14 @@ fn handle_engine_event(widgets: &Widgets, state: &Rc<RefCell<AppState>>, event: 
             duration_ms,
         } => {
             let seeking = state.borrow().seeking;
-            widgets.bar.set_progress(position_ms, duration_ms, seeking);
+            if state.borrow().pending_restore.is_pending() {
+                let (shown_position, shown_duration) = displayed_progress(&state.borrow());
+                widgets
+                    .bar
+                    .set_progress(shown_position, shown_duration, seeking);
+            } else {
+                widgets.bar.set_progress(position_ms, duration_ms, seeking);
+            }
         }
         EngineEvent::Error(message) => {
             show_error(widgets, &message);
@@ -1867,32 +1941,29 @@ fn handle_command(widgets: &Widgets, state: &Rc<RefCell<AppState>>, cmd: PlayerC
         }
         PlayerCommand::Pause => {
             let _ = state.borrow_mut().playback.pause();
+            apply_restored_position(state);
         }
         PlayerCommand::PlayPause => {
             let _ = state.borrow_mut().playback.play_pause();
+            apply_restored_position(state);
         }
         PlayerCommand::Stop => {
             let _ = state.borrow_mut().playback.stop();
         }
         PlayerCommand::Next => {
-            let _ = state.borrow_mut().playback.next();
+            let _ = state.borrow_mut().playback.next_track();
+            reconcile_pending_restore(state);
         }
         PlayerCommand::Previous => {
-            let _ = state.borrow_mut().playback.previous();
+            handle_previous(state);
         }
         PlayerCommand::SeekMs(ms) => {
-            let _ = state.borrow_mut().playback.seek_ms(ms);
-            if let Some(mpris) = state.borrow().mpris.as_ref() {
-                mpris.notify_seeked(ms);
-            }
+            request_seek(state, ms);
         }
         PlayerCommand::SeekRelativeUs(offset) => {
-            let current = state.borrow().playback.position_ms() as i64;
+            let current = displayed_progress(&state.borrow()).0 as i64;
             let next = (current + offset / 1000).max(0) as u64;
-            let _ = state.borrow_mut().playback.seek_ms(next);
-            if let Some(mpris) = state.borrow().mpris.as_ref() {
-                mpris.notify_seeked(next);
-            }
+            request_seek(state, next);
         }
         PlayerCommand::SetVolume(volume) => {
             state.borrow_mut().playback.set_volume(volume);
@@ -2169,6 +2240,8 @@ fn watch_scan(
             if progress.finished {
                 refresh_all(&widgets_c, &state_c);
                 state_c.borrow_mut().playback.drop_missing_tracks();
+                reconcile_pending_restore(&state_c);
+                sync_playback_ui(&widgets_c, &state_c);
             }
         }
         set_scan_visible(&widgets_c, false);
@@ -2317,10 +2390,14 @@ fn refresh_recent(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
                 .recent
                 .set_tracks(&tracks, "No recently played tracks");
             if !tracks.is_empty() {
-                widgets.recent.status.set_text(&format!(
-                    "{} recently played tracks",
-                    tracks.len()
-                ));
+                widgets
+                    .recent
+                    .status
+                    .set_text(&crate::utils::text::count_label(
+                        tracks.len() as i64,
+                        "recently played track",
+                        "recently played tracks",
+                    ));
             }
         }
         Err(err) => show_error(widgets, &err.to_string()),
@@ -2550,16 +2627,29 @@ fn playlist_detail_tracks(widgets: &Widgets) -> Vec<Track> {
     tracks_from_store(&widgets.playlists.detail_store)
 }
 
+fn current_track_id(state: &AppState) -> Option<i64> {
+    state.playback.current_track().map(|track| track.id)
+}
+
+fn reconcile_pending_restore(state: &Rc<RefCell<AppState>>) {
+    let mut st = state.borrow_mut();
+    let current = current_track_id(&st);
+    st.pending_restore = st.pending_restore.reconcile(current);
+}
+
 fn sync_playback_ui(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    reconcile_pending_restore(state);
     let st = state.borrow();
     widgets.bar.set_track(st.playback.current_track().as_ref());
     widgets.bar.set_state(st.playback.state());
-    widgets.bar.set_progress(
-        st.playback.position_ms(),
-        st.playback.duration_ms(),
-        st.seeking,
-    );
-    widgets.bar.shuffle.set_active(st.playback.queue.shuffle_enabled());
+    let (position_ms, duration_ms) = displayed_progress(&st);
+    widgets
+        .bar
+        .set_progress(position_ms, duration_ms, st.seeking);
+    widgets
+        .bar
+        .shuffle
+        .set_active(st.playback.queue.shuffle_enabled());
     widgets.bar.set_repeat(st.playback.queue.repeat());
     drop(st);
     push_mpris(state);
@@ -2571,12 +2661,13 @@ fn push_mpris(state: &Rc<RefCell<AppState>>) {
         mpris.update(MprisSnapshot {
             state: st.playback.state(),
             track: st.playback.current_track(),
-            position_ms: st.playback.position_ms(),
-            duration_ms: st.playback.duration_ms(),
+            position_ms: displayed_progress(&st).0,
+            duration_ms: displayed_progress(&st).1,
             volume: st.playback.volume(),
             can_next: st.playback.queue.peek_next().is_some()
                 || st.playback.queue.repeat() != RepeatMode::Off,
             can_prev: !st.playback.queue.is_empty(),
+            can_seek: mpris_can_seek(st.playback.state(), st.playback.current_track().is_some()),
             shuffle: st.playback.queue.shuffle_enabled(),
             repeat: st.playback.queue.repeat().as_str().to_string(),
         });
@@ -2610,42 +2701,54 @@ fn restore_settings(state: &Rc<RefCell<AppState>>) {
                 st.playback.arm_gapless_now();
             }
         }
-        if let Some(track_id) = tracks::get_state(conn, "last_track_id")? {
-            if let Ok(id) = track_id.parse::<i64>() {
-                let mut st = state.borrow_mut();
-                let _ = st.playback.queue.jump_to_track_id(id);
-                st.playback.arm_gapless_now();
-            }
+        let last_track_id =
+            tracks::get_state(conn, "last_track_id")?.and_then(|value| value.parse::<i64>().ok());
+        if let Some(id) = last_track_id {
+            let mut st = state.borrow_mut();
+            let _ = st.playback.queue.jump_to_track_id(id);
+            st.playback.arm_gapless_now();
         }
-        if let Some(pos) = tracks::get_state(conn, "last_position_ms")? {
-            if let Ok(ms) = pos.parse::<u64>() {
-                state.borrow_mut().restored_position_ms = ms;
-            }
-        }
+        let last_position_ms = tracks::get_state(conn, "last_position_ms")?
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let current = state
+            .borrow()
+            .playback
+            .current_track()
+            .map(|track| track.id);
+        state.borrow_mut().pending_restore =
+            pending_from_saved(last_track_id, last_position_ms, current);
         Ok(())
     });
 }
 
 fn restore_window(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     let db = state.borrow().db.clone();
-    let _ = db.with_conn(|conn| {
-        if let (Some(w), Some(h)) = (
+    // Read persisted window state before touching the sidebar. Selecting a row
+    // refreshes that section and needs the database lock, which is not reentrant.
+    let restored = db.with_conn(|conn| {
+        Ok((
             tracks::get_state(conn, "window_width")?,
             tracks::get_state(conn, "window_height")?,
-        ) {
+            tracks::get_state(conn, "last_section")?,
+        ))
+    });
+    if let Ok((width, height, section)) = restored {
+        if let (Some(w), Some(h)) = (width, height) {
             if let (Ok(width), Ok(height)) = (w.parse::<i32>(), h.parse::<i32>()) {
-                widgets.window.set_default_size(width.max(640), height.max(480));
+                widgets
+                    .window
+                    .set_default_size(width.max(640), height.max(480));
             }
         }
-        if let Some(section) = tracks::get_state(conn, "last_section")? {
+        if let Some(section) = section {
             if section != "search" {
                 widgets.sidebar.select(&section);
                 widgets.stack.set_visible_child_name(&section);
                 state.borrow_mut().search_section = section;
             }
         }
-        Ok(())
-    });
+    }
     let (volume, shuffle, repeat, track) = {
         let st = state.borrow();
         (
@@ -2660,32 +2763,142 @@ fn restore_window(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     widgets.bar.set_repeat(repeat);
     widgets.bar.set_track(track.as_ref());
     widgets.bar.set_state(PlaybackState::Stopped);
+    let (position_ms, duration_ms) = displayed_progress(&state.borrow());
+    if position_ms > 0 {
+        widgets.bar.set_progress(position_ms, duration_ms, false);
+    }
 }
 
 fn maybe_first_run(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     let folders = db_call(state, tracks::list_folders).unwrap_or_default();
     if folders.is_empty() {
-        widgets.toast.add_toast(adw::Toast::new(
-            "Add a music folder to start your library",
-        ));
+        widgets
+            .toast
+            .add_toast(adw::Toast::new("Add a music folder to start your library"));
+    }
+}
+
+fn displayed_progress(state: &AppState) -> (u64, u64) {
+    let engine_duration = state.playback.duration_ms();
+    let track_duration = state
+        .playback
+        .current_track()
+        .map(|track| track.duration_ms)
+        .unwrap_or(0);
+    let duration_ms = if engine_duration > 0 {
+        engine_duration
+    } else {
+        track_duration
+    };
+    (
+        state
+            .pending_restore
+            .effective_position_ms(state.playback.position_ms(), current_track_id(state)),
+        duration_ms,
+    )
+}
+
+fn request_seek(state: &Rc<RefCell<AppState>>, position_ms: u64) {
+    reconcile_pending_restore(state);
+    let (engine_active, engine_position_ms, pending, current) = {
+        let st = state.borrow();
+        (
+            engine_can_seek(st.playback.state()),
+            st.playback.position_ms(),
+            st.pending_restore,
+            current_track_id(&st),
+        )
+    };
+    // A stopped or idle engine has no stream to seek. Leave the pending
+    // restored position unchanged instead of discarding it.
+    let seek_succeeded = engine_active && state.borrow_mut().playback.seek_ms(position_ms).is_ok();
+    let decision = decide_seek(
+        pending,
+        current,
+        engine_position_ms,
+        position_ms,
+        engine_active,
+        seek_succeeded,
+    );
+    state.borrow_mut().pending_restore = decision.pending;
+    if decision.notify_seeked {
+        if let Some(mpris) = state.borrow().mpris.as_ref() {
+            mpris.notify_seeked(position_ms);
+        }
+    }
+}
+
+fn handle_previous(state: &Rc<RefCell<AppState>>) {
+    reconcile_pending_restore(state);
+    let (effective_position_ms, engine_active, pending, current) = {
+        let st = state.borrow();
+        (
+            displayed_progress(&st).0,
+            engine_can_seek(st.playback.state()),
+            st.pending_restore,
+            current_track_id(&st),
+        )
+    };
+    match previous_action(effective_position_ms) {
+        PreviousAction::RestartCurrent => {
+            let restart_seek_succeeded =
+                engine_active && state.borrow_mut().playback.seek_ms(0).is_ok();
+            let restored = restored_after_previous(
+                PreviousAction::RestartCurrent,
+                pending,
+                current,
+                engine_active,
+                restart_seek_succeeded,
+            );
+            state.borrow_mut().pending_restore = restored;
+        }
+        PreviousAction::PreviousTrack => {
+            state.borrow_mut().pending_restore = restored_after_previous(
+                PreviousAction::PreviousTrack,
+                pending,
+                current,
+                engine_active,
+                false,
+            );
+            let _ = state
+                .borrow_mut()
+                .playback
+                .previous_at(effective_position_ms);
+            reconcile_pending_restore(state);
+        }
     }
 }
 
 fn apply_restored_position(state: &Rc<RefCell<AppState>>) {
-    let position = state.borrow().restored_position_ms;
-    if position == 0 {
+    reconcile_pending_restore(state);
+    let (position, current) = {
+        let st = state.borrow();
+        (
+            st.pending_restore.seek_target_ms(current_track_id(&st)),
+            current_track_id(&st),
+        )
+    };
+    let Some(position) = position else {
+        return;
+    };
+    if current.is_none() {
         return;
     }
     if matches!(
         state.borrow().playback.state(),
         PlaybackState::Playing | PlaybackState::Loading | PlaybackState::Paused
-    ) {
-        let _ = state.borrow_mut().playback.seek_ms(position);
-        state.borrow_mut().restored_position_ms = 0;
+    ) && state.borrow_mut().playback.seek_ms(position).is_ok()
+    {
+        state.borrow_mut().pending_restore = PendingRestore::none();
     }
 }
 
-fn persist_state(window: &adw::ApplicationWindow, widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+fn persist_state(
+    window: &adw::ApplicationWindow,
+    widgets: &Widgets,
+    state: &Rc<RefCell<AppState>>,
+) {
+    reconcile_pending_restore(state);
     let st = state.borrow();
     let _ = st.db.with_conn(|conn| {
         tracks::set_state(conn, "volume", &st.playback.volume().to_string())?;
@@ -2700,13 +2913,17 @@ fn persist_state(window: &adw::ApplicationWindow, widgets: &Widgets, state: &Rc<
         )?;
         tracks::set_state(conn, "repeat", st.playback.queue.repeat().as_str())?;
         tracks::set_state(conn, "last_section", &widgets.sidebar.selected_id())?;
-        if let Some(track) = st.playback.current_track() {
-            tracks::set_state(conn, "last_track_id", &track.id.to_string())?;
+        let current = current_track_id(&st);
+        if let Some(track_id) = current {
+            tracks::set_state(conn, "last_track_id", &track_id.to_string())?;
+        } else {
+            tracks::set_state(conn, "last_track_id", "")?;
         }
         tracks::set_state(
             conn,
             "last_position_ms",
-            &st.playback.position_ms().to_string(),
+            &persisted_position_ms(st.playback.position_ms(), st.pending_restore, current)
+                .to_string(),
         )?;
         if let Ok(json) = st.playback.queue.snapshot_json() {
             tracks::set_state(conn, "queue", &json)?;
@@ -2728,33 +2945,27 @@ fn persist_state(window: &adw::ApplicationWindow, widgets: &Widgets, state: &Rc<
 }
 
 fn prompt_new_playlist(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
-    prompt_text(
-        &widgets.window,
-        "New Playlist",
-        "Playlist name",
-        "",
-        {
-            let widgets_c = widgets.clone();
-            let state_c = state.clone();
-            move |name| {
-                if name.trim().is_empty() {
-                    return;
-                }
-                let result = state_c
-                    .borrow()
-                    .db
-                    .with_conn(|conn| playlists::create_playlist(conn, name.trim()));
-                if let Err(err) = result {
-                    show_error(&widgets_c, &err.to_string());
-                } else {
-                    widgets_c
-                        .toast
-                        .add_toast(adw::Toast::new("Playlist created"));
-                }
-                refresh_playlists(&widgets_c, &state_c);
+    prompt_text(&widgets.window, "New Playlist", "Playlist name", "", {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        move |name| {
+            if name.trim().is_empty() {
+                return;
             }
-        },
-    );
+            let result = state_c
+                .borrow()
+                .db
+                .with_conn(|conn| playlists::create_playlist(conn, name.trim()));
+            if let Err(err) = result {
+                show_error(&widgets_c, &err.to_string());
+            } else {
+                widgets_c
+                    .toast
+                    .add_toast(adw::Toast::new("Playlist created"));
+            }
+            refresh_playlists(&widgets_c, &state_c);
+        }
+    });
 }
 
 fn rename_current_playlist(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
@@ -2805,18 +3016,14 @@ fn delete_current_playlist(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>)
         {
             let widgets = widgets.clone();
             let state = state.clone();
-            move || {
-                match db_call(&state, |conn| playlists::delete_playlist(conn, id)) {
-                    Ok(()) => {
-                        state.borrow_mut().current_playlist = None;
-                        widgets.playlists.show_browse();
-                        refresh_playlists(&widgets, &state);
-                        widgets
-                            .toast
-                            .add_toast(adw::Toast::new("Playlist deleted"));
-                    }
-                    Err(err) => show_error(&widgets, &err.to_string()),
+            move || match db_call(&state, |conn| playlists::delete_playlist(conn, id)) {
+                Ok(()) => {
+                    state.borrow_mut().current_playlist = None;
+                    widgets.playlists.show_browse();
+                    refresh_playlists(&widgets, &state);
+                    widgets.toast.add_toast(adw::Toast::new("Playlist deleted"));
                 }
+                Err(err) => show_error(&widgets, &err.to_string()),
             }
         },
     );
@@ -2861,9 +3068,10 @@ fn add_tracks_to_playlist_dialog(
             });
             match result {
                 Ok(added) => {
-                    widgets_c
-                        .toast
-                        .add_toast(adw::Toast::new(&format!("Added {added} tracks to playlist")));
+                    widgets_c.toast.add_toast(adw::Toast::new(&format!(
+                        "Added {} to playlist",
+                        crate::utils::text::count_label(added as i64, "track", "tracks")
+                    )));
                     refresh_playlists(&widgets_c, &state_c);
                 }
                 Err(err) => show_error(&widgets_c, &err.to_string()),
@@ -2900,13 +3108,8 @@ fn prompt_text<F>(
     dialog.present(Some(parent));
 }
 
-fn confirm<F>(
-    widgets: &Rc<Widgets>,
-    heading: &str,
-    body: &str,
-    action: &str,
-    on_confirm: F,
-) where
+fn confirm<F>(widgets: &Rc<Widgets>, heading: &str, body: &str, action: &str, on_confirm: F)
+where
     F: Fn() + 'static,
 {
     let dialog = adw::AlertDialog::new(Some(heading), Some(body));
@@ -2999,6 +3202,39 @@ fn close_open_popover(widget: &gtk::Widget) -> bool {
     false
 }
 
+fn translated_position(
+    source: &gtk::Widget,
+    target: &gtk::Widget,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
+    let point = source.compute_point(target, &gtk::graphene::Point::new(x as f32, y as f32))?;
+    Some((f64::from(point.x()), f64::from(point.y())))
+}
+
+fn queue_drop_index(
+    source: &gtk::Widget,
+    list: &gtk::Widget,
+    x: f64,
+    y: f64,
+    len: usize,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let (list_x, list_y) = translated_position(source, list, x, y)?;
+    if let Some(position) = position_at(list, list_x, list_y) {
+        return Some((position as usize).min(len - 1));
+    }
+    let width = f64::from(list.width());
+    let height = f64::from(list.height());
+    if list_x >= 0.0 && list_y >= 0.0 && list_x <= width && list_y <= height {
+        Some(len - 1)
+    } else {
+        None
+    }
+}
+
 fn position_at(widget: &gtk::Widget, x: f64, y: f64) -> Option<u32> {
     let picked = widget.pick(x, y, gtk::PickFlags::DEFAULT)?;
     let mut current = Some(picked);
@@ -3013,6 +3249,22 @@ fn position_at(widget: &gtk::Widget, x: f64, y: f64) -> Option<u32> {
         current = widget.parent();
     }
     None
+}
+
+fn show_startup_error(app: &adw::Application, err: &anyhow::Error) {
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Hedaya")
+        .default_width(520)
+        .default_height(280)
+        .build();
+    let page = adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title("Hedaya could not open the library")
+        .description(err.to_string())
+        .build();
+    window.set_content(Some(&page));
+    window.present();
 }
 
 fn show_error(widgets: &Widgets, message: &str) {

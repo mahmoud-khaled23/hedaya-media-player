@@ -17,7 +17,13 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
 }
 
-fn setup_library(seconds: f32) -> (tempfile::TempDir, hedaya::database::Database, Vec<hedaya::models::Track>) {
+fn setup_library(
+    seconds: f32,
+) -> (
+    tempfile::TempDir,
+    hedaya::database::Database,
+    Vec<hedaya::models::Track>,
+) {
     std::env::set_var("HEDAYA_AUDIO_SINK", "fakesink sync=true");
     let root = tempfile::tempdir().unwrap();
     env_dirs(root.path());
@@ -64,6 +70,7 @@ where
 fn play_pause_resume_stop_and_seek() {
     let _guard = lock();
     let (_root, db, tracks) = setup_library(1.5);
+    let first_id = tracks[0].id;
     let (tx, _rx) = async_channel::unbounded();
     let mut player = PlaybackController::new(db, tx).unwrap();
     player.play_tracks(tracks, None).unwrap();
@@ -93,6 +100,13 @@ fn play_pause_resume_stop_and_seek() {
         player.state(),
         PlaybackState::Stopped | PlaybackState::Idle
     ));
+
+    player.play().unwrap();
+    assert!(wait_until(&mut player, Duration::from_secs(2), |p| {
+        p.state() == PlaybackState::Playing && p.position_ms() > 40
+    }));
+    assert_eq!(player.current_track().unwrap().id, first_id);
+    assert_eq!(player.engine_track().map(|track| track.id), Some(first_id));
 }
 
 #[test]
@@ -107,7 +121,7 @@ fn next_previous_repeat_and_shuffle() {
         p.state() == PlaybackState::Playing
     }));
 
-    player.next().unwrap();
+    player.next_track().unwrap();
     pump(&mut player, Duration::from_millis(300));
     assert_ne!(player.current_track().unwrap().id, first);
 
@@ -118,7 +132,7 @@ fn next_previous_repeat_and_shuffle() {
 
     player.set_repeat(RepeatMode::One);
     let current = player.current_track().unwrap().id;
-    player.next().unwrap();
+    player.next_track().unwrap();
     pump(&mut player, Duration::from_millis(200));
     // Manual next still advances; repeat-one applies at end of stream.
     let _ = current;
@@ -154,7 +168,9 @@ fn gapless_transition_between_consecutive_tracks() {
     let mut player = PlaybackController::new(db, tx).unwrap();
     player.set_repeat(RepeatMode::Off);
     let start = Instant::now();
-    player.play_tracks(tracks.clone(), Some(tracks[0].id)).unwrap();
+    player
+        .play_tracks(tracks.clone(), Some(tracks[0].id))
+        .unwrap();
 
     let mut saw_second = false;
     let mut saw_gapless = false;
@@ -205,7 +221,9 @@ fn repeat_one_restarts_without_leaving_the_track() {
     let mut player = PlaybackController::new(db, tx).unwrap();
     player.set_repeat(RepeatMode::One);
     let track_id = tracks[0].id;
-    player.play_tracks(vec![tracks[0].clone()], Some(track_id)).unwrap();
+    player
+        .play_tracks(vec![tracks[0].clone()], Some(track_id))
+        .unwrap();
     assert!(wait_until(&mut player, Duration::from_secs(3), |p| {
         p.state() == PlaybackState::Playing && p.position_ms() > 200
     }));
@@ -228,7 +246,10 @@ fn repeat_one_restarts_without_leaving_the_track() {
         }
         thread::sleep(Duration::from_millis(15));
     }
-    assert!(looped, "repeat-one did not hand off through about-to-finish");
+    assert!(
+        looped,
+        "repeat-one did not hand off through about-to-finish"
+    );
     assert_eq!(player.current_track().unwrap().id, track_id);
     assert_eq!(player.state(), PlaybackState::Playing);
 }
@@ -239,7 +260,9 @@ fn queue_change_while_playing_rearms_gapless_next_track() {
     let (_root, db, tracks) = setup_library(1.0);
     let (tx, rx) = async_channel::unbounded();
     let mut player = PlaybackController::new(db, tx).unwrap();
-    player.play_tracks(vec![tracks[0].clone()], Some(tracks[0].id)).unwrap();
+    player
+        .play_tracks(vec![tracks[0].clone()], Some(tracks[0].id))
+        .unwrap();
     player.play_next(tracks[1].clone());
     assert!(wait_until(&mut player, Duration::from_secs(3), |p| {
         p.state() == PlaybackState::Playing
@@ -266,7 +289,10 @@ fn queue_change_while_playing_rearms_gapless_next_track() {
         }
         thread::sleep(Duration::from_millis(15));
     }
-    assert!(saw_gapless, "queue change was not reflected in the gapless hand-off");
+    assert!(
+        saw_gapless,
+        "queue change was not reflected in the gapless hand-off"
+    );
     assert_eq!(player.current_track().unwrap().id, tracks[1].id);
 }
 
@@ -314,11 +340,102 @@ fn mp3_and_flac_decode_when_plugins_exist() {
         .unwrap();
     let (tx, _rx) = async_channel::unbounded();
     let mut player = PlaybackController::new(db, tx).unwrap();
-    for track in tracks.into_iter().filter(|t| t.format == "MP3" || t.format == "FLAC" || t.path.ends_with(".mp3") || t.path.ends_with(".flac")) {
+    for track in tracks.into_iter().filter(|t| {
+        t.format == "MP3"
+            || t.format == "FLAC"
+            || t.path.ends_with(".mp3")
+            || t.path.ends_with(".flac")
+    }) {
         player.play_track_now(track).unwrap();
         assert!(wait_until(&mut player, Duration::from_secs(3), |p| {
             p.state() == PlaybackState::Playing && p.position_ms() > 20
         }));
         player.stop().unwrap();
     }
+}
+
+#[test]
+fn missing_current_track_continues_only_when_playback_was_active() {
+    let _guard = lock();
+    let (_root, db, tracks) = setup_library(1.0);
+    let (tx, _rx) = async_channel::unbounded();
+    let mut player = PlaybackController::new(db.clone(), tx).unwrap();
+    player
+        .play_tracks(tracks.clone(), Some(tracks[0].id))
+        .unwrap();
+    assert!(wait_until(&mut player, Duration::from_secs(3), |p| {
+        p.state() == PlaybackState::Playing
+    }));
+
+    db.with_conn(|conn| tracks::remove_tracks_from_library(conn, &[tracks[0].id]))
+        .unwrap();
+    player.drop_missing_tracks();
+    assert!(wait_until(&mut player, Duration::from_secs(3), |p| {
+        p.current_track().map(|track| track.id) == Some(tracks[1].id)
+            && p.state() == PlaybackState::Playing
+    }));
+    assert!(std::path::Path::new(&tracks[0].path).exists());
+}
+
+#[test]
+fn gstreamer_bus_error_sets_error_state_and_recovers() {
+    let _guard = lock();
+    std::env::set_var("HEDAYA_AUDIO_SINK", "fakesink sync=true");
+    let root = tempfile::tempdir().unwrap();
+    env_dirs(root.path());
+    let music = root.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    let broken = music.join("broken.wav");
+    std::fs::write(&broken, b"this is not a wav file").unwrap();
+    write_wav(&music.join("good.wav"), 440.0, 1.0);
+    let db = hedaya::database::Database::open(root.path().join("hedaya.db")).unwrap();
+    Scanner::new(db.clone())
+        .scan_folder(&music, |_| {})
+        .unwrap();
+    let tracks = db
+        .with_conn(|conn| tracks::list_tracks(conn, "", TrackSort::Title))
+        .unwrap();
+    let broken_track = tracks
+        .iter()
+        .find(|track| track.path.ends_with("broken.wav"))
+        .cloned()
+        .expect("broken fixture");
+    let good_track = tracks
+        .iter()
+        .find(|track| track.path.ends_with("good.wav"))
+        .cloned()
+        .expect("good fixture");
+
+    let (tx, _rx) = async_channel::unbounded();
+    let mut player = PlaybackController::new(db, tx).unwrap();
+    let _ = player.play_tracks(vec![broken_track], None);
+    assert!(
+        wait_until(&mut player, Duration::from_secs(3), |p| {
+            p.state() == PlaybackState::Error
+        }),
+        "bus error did not move the engine to Error, state was {:?}",
+        player.state()
+    );
+    player.poll();
+    assert_eq!(player.state(), PlaybackState::Error);
+    assert!(!hedaya::audio::mpris_can_seek(
+        player.state(),
+        player.current_track().is_some()
+    ));
+    assert_eq!(player.state().as_mpris(), "Stopped");
+
+    player
+        .play_tracks(vec![good_track.clone()], Some(good_track.id))
+        .unwrap();
+    let recovered = wait_until(&mut player, Duration::from_secs(3), |p| {
+        p.state() == PlaybackState::Playing
+            && p.current_track().map(|track| track.id) == Some(good_track.id)
+    });
+    assert!(
+        recovered,
+        "recovery failed: state={:?} track={:?} position={}",
+        player.state(),
+        player.current_track().map(|track| track.id),
+        player.position_ms()
+    );
 }

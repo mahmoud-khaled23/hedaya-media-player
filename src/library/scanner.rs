@@ -144,7 +144,11 @@ impl Scanner {
         self.index_file_inner(file, true)
     }
 
-    fn index_file_inner(&self, file: &Path, honor_exclusions: bool) -> anyhow::Result<Option<Track>> {
+    fn index_file_inner(
+        &self,
+        file: &Path,
+        honor_exclusions: bool,
+    ) -> anyhow::Result<Option<Track>> {
         let abs = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let path_str = abs.to_string_lossy().to_string();
         if honor_exclusions
@@ -173,7 +177,9 @@ impl Scanner {
         }
 
         let mut track = metadata::read_track(&abs)?;
-        let id = self.db.with_conn(|conn| tracks::upsert_track(conn, &track))?;
+        let id = self
+            .db
+            .with_conn(|conn| tracks::upsert_track(conn, &track))?;
         track.id = id;
         Ok(Some(track))
     }
@@ -226,7 +232,8 @@ impl Scanner {
                 })?;
             } else {
                 tracing::info!("removing missing track {}", track.path);
-                self.db.with_conn(|conn| tracks::delete_track(conn, track.id))?;
+                self.db
+                    .with_conn(|conn| tracks::delete_track(conn, track.id))?;
             }
         }
         Ok(())

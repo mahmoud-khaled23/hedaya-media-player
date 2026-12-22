@@ -1,7 +1,7 @@
 use gtk::prelude::*;
 
 use crate::models::{PlaybackState, RepeatMode, Track};
-use crate::utils::time::format_ms;
+use crate::utils::time::{format_duration_ms, format_ms};
 
 #[derive(Clone)]
 pub struct PlaybackBar {
@@ -57,6 +57,7 @@ impl PlaybackBar {
         let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
         seek.set_hexpand(true);
         seek.set_draw_value(false);
+        seek.set_sensitive(false);
         seek.set_tooltip_text(Some("Seek"));
         let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         timeline.set_hexpand(true);
@@ -123,19 +124,18 @@ impl PlaybackBar {
                         return;
                     }
                 }
-                self.artwork
-                    .set_icon_name(Some("audio-x-generic-symbolic"));
+                self.artwork.set_icon_name(Some("audio-x-generic-symbolic"));
             }
             None => {
                 self.title.set_text("Nothing playing");
                 self.artist.set_text("");
-                self.artwork
-                    .set_icon_name(Some("audio-x-generic-symbolic"));
+                self.artwork.set_icon_name(Some("audio-x-generic-symbolic"));
             }
         }
     }
 
     pub fn set_state(&self, state: PlaybackState) {
+        self.seek.set_sensitive(state.is_active());
         let playing = matches!(state, PlaybackState::Playing | PlaybackState::Loading);
         self.play.set_icon_name(if playing {
             "media-playback-pause-symbolic"
@@ -151,7 +151,8 @@ impl PlaybackBar {
 
     pub fn set_progress(&self, position_ms: u64, duration_ms: u64, seeking: bool) {
         self.position.set_text(&format_ms(position_ms));
-        self.duration.set_text(&format_ms(duration_ms));
+        self.duration
+            .set_text(&format_duration_ms(Some(duration_ms)));
         if !seeking {
             let max = duration_ms.max(1) as f64;
             self.seek.set_range(0.0, max);
@@ -164,13 +165,11 @@ impl PlaybackBar {
         match mode {
             RepeatMode::Off => {
                 self.repeat.remove_css_class("accent");
-                self.repeat
-                    .set_icon_name("media-playlist-repeat-symbolic");
+                self.repeat.set_icon_name("media-playlist-repeat-symbolic");
             }
             RepeatMode::All => {
                 self.repeat.add_css_class("accent");
-                self.repeat
-                    .set_icon_name("media-playlist-repeat-symbolic");
+                self.repeat.set_icon_name("media-playlist-repeat-symbolic");
             }
             RepeatMode::One => {
                 self.repeat.add_css_class("accent");
@@ -178,5 +177,11 @@ impl PlaybackBar {
                     .set_icon_name("media-playlist-repeat-song-symbolic");
             }
         }
+    }
+}
+
+impl Default for PlaybackBar {
+    fn default() -> Self {
+        Self::new()
     }
 }

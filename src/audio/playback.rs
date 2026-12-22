@@ -36,11 +36,24 @@ impl PlaybackController {
         self.engine.volume()
     }
 
+    pub fn queue_track(&self) -> Option<Track> {
+        self.queue.current_track().cloned()
+    }
+
+    pub fn engine_track(&self) -> Option<Track> {
+        self.engine.current_track()
+    }
+
+    /// Track identity used for display, restore, MPRIS, Previous, and persistence.
+    ///
+    /// A loaded engine stream wins over the queue. Gapless playback can start the
+    /// next stream before the UI processes `TrackChanged`, and the restored
+    /// position must follow the stream that is actually loaded. Before any stream
+    /// is loaded, including the initial Idle restore, the queue selection is used.
     pub fn current_track(&self) -> Option<Track> {
-        self.queue
+        self.engine
             .current_track()
-            .cloned()
-            .or_else(|| self.engine.current_track())
+            .or_else(|| self.queue.current_track().cloned())
     }
 
     pub fn position_ms(&self) -> u64 {
@@ -85,14 +98,17 @@ impl PlaybackController {
         );
         self.queue.remove_at_playback_index(index);
         if self.queue.is_empty() {
-            let _ = self.engine.stop();
+            let _ = self.engine.unload();
             return;
         }
         if removing_current {
             if was_active {
                 let _ = self.start_current();
             } else {
-                self.arm_gapless();
+                // The removed item may still be loaded after Stop. Drop that
+                // stream so the newly selected queue item stays current and
+                // Play does not resume the removed track.
+                let _ = self.engine.unload();
             }
         } else {
             self.arm_gapless();
@@ -106,7 +122,7 @@ impl PlaybackController {
 
     pub fn clear_queue(&mut self) {
         self.queue.clear();
-        let _ = self.engine.stop();
+        let _ = self.engine.unload();
     }
 
     pub fn arm_gapless_now(&self) {
@@ -127,7 +143,15 @@ impl PlaybackController {
 
     pub fn play(&mut self) -> anyhow::Result<()> {
         match self.engine.state() {
-            PlaybackState::Paused | PlaybackState::Stopped => self.engine.play(),
+            PlaybackState::Paused => self.engine.play(),
+            PlaybackState::Stopped => {
+                if let Some(track) = self.engine.current_track() {
+                    let _ = self.queue.jump_to_track_id(track.id);
+                }
+                self.engine.play()?;
+                self.arm_gapless();
+                Ok(())
+            }
             PlaybackState::Idle | PlaybackState::Error => {
                 if self.queue.current_track().is_some() {
                     self.start_current()
@@ -154,7 +178,7 @@ impl PlaybackController {
         self.engine.stop()
     }
 
-    pub fn next(&mut self) -> anyhow::Result<()> {
+    pub fn next_track(&mut self) -> anyhow::Result<()> {
         if self.queue.is_empty() {
             return Ok(());
         }
@@ -167,7 +191,11 @@ impl PlaybackController {
     }
 
     pub fn previous(&mut self) -> anyhow::Result<()> {
-        if self.engine.position_ms() > PREVIOUS_RESTART_MS {
+        self.previous_at(self.engine.position_ms())
+    }
+
+    pub fn previous_at(&mut self, position_ms: u64) -> anyhow::Result<()> {
+        if position_ms > PREVIOUS_RESTART_MS {
             return self.engine.seek_ms(0);
         }
         if self.queue.retreat().is_some() {
@@ -209,6 +237,9 @@ impl PlaybackController {
 
     pub fn poll(&mut self) {
         self.engine.poll();
+        if self.engine.state() == PlaybackState::Error {
+            return;
+        }
         if self.engine.take_eos() {
             if let Err(err) = self.handle_eos() {
                 tracing::error!("end-of-stream handling failed: {err}");
@@ -237,7 +268,8 @@ impl PlaybackController {
             .with_conn(|conn| {
                 let mut set = HashSet::new();
                 for track in self.queue.tracks() {
-                    if tracks::get_track(conn, track.id)?.is_some() && Path::new(&track.path).exists()
+                    if tracks::get_track(conn, track.id)?.is_some()
+                        && Path::new(&track.path).exists()
                     {
                         set.insert(track.id);
                     }
@@ -245,6 +277,10 @@ impl PlaybackController {
                 Ok(set)
             })
             .unwrap_or_default();
+        let was_active = matches!(
+            self.state(),
+            PlaybackState::Playing | PlaybackState::Loading | PlaybackState::Paused
+        );
         let current_missing = self
             .current_track()
             .map(|t| !ids.contains(&t.id))
@@ -252,9 +288,16 @@ impl PlaybackController {
         self.queue.remove_missing_ids(&ids);
         if current_missing {
             if self.queue.current_track().is_some() {
-                let _ = self.start_current();
+                if was_active {
+                    let _ = self.start_current();
+                } else {
+                    // Keep the next queue item selected, but do not start it
+                    // until Play. Unload the missing stream so restore identity
+                    // cannot stay attached to the removed track.
+                    let _ = self.engine.unload();
+                }
             } else {
-                let _ = self.engine.stop();
+                let _ = self.engine.unload();
             }
         } else {
             self.arm_gapless();
@@ -274,7 +317,7 @@ impl PlaybackController {
 
     fn start_current(&mut self) -> anyhow::Result<()> {
         let Some(track) = self.queue.current_track().cloned() else {
-            self.engine.stop()?;
+            self.engine.unload()?;
             return Ok(());
         };
         if !Path::new(&track.path).exists() {
@@ -283,7 +326,7 @@ impl PlaybackController {
             if self.queue.advance().is_some() {
                 return self.start_current();
             }
-            self.engine.stop()?;
+            self.engine.unload()?;
             anyhow::bail!("File is missing: {}", track.path);
         }
         match self.engine.play_track(&track) {

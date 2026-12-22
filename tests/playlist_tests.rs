@@ -22,9 +22,12 @@ fn playlist_crud_and_ordering() {
     let id = db
         .with_conn(|conn| playlists::create_playlist(conn, "Road"))
         .unwrap();
-    db.with_conn(|conn| playlists::add_track(conn, id, a)).unwrap();
-    db.with_conn(|conn| playlists::add_track(conn, id, b)).unwrap();
-    db.with_conn(|conn| playlists::add_track(conn, id, c)).unwrap();
+    db.with_conn(|conn| playlists::add_track(conn, id, a))
+        .unwrap();
+    db.with_conn(|conn| playlists::add_track(conn, id, b))
+        .unwrap();
+    db.with_conn(|conn| playlists::add_track(conn, id, c))
+        .unwrap();
 
     let tracks = db
         .with_conn(|conn| playlists::playlist_tracks(conn, id))
@@ -65,7 +68,10 @@ fn playlist_crud_and_ordering() {
         .unwrap()
         .is_none());
     // Underlying tracks remain.
-    assert!(db.with_conn(|conn| tracks::get_track(conn, a)).unwrap().is_some());
+    assert!(db
+        .with_conn(|conn| tracks::get_track(conn, a))
+        .unwrap()
+        .is_some());
 }
 
 #[test]

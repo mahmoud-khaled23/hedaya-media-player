@@ -87,7 +87,10 @@ impl QueueView {
             self.status.set_text("Queue is empty");
             self.stack.set_visible_child_name("empty");
         } else {
-            self.status.set_text(&format!("{} tracks in queue", tracks.len()));
+            self.status.set_text(&format!(
+                "{} in queue",
+                crate::utils::text::count_label(tracks.len() as i64, "track", "tracks")
+            ));
             self.stack.set_visible_child_name("list");
         }
     }
@@ -107,5 +110,11 @@ impl QueueView {
             }
         }
         indices
+    }
+}
+
+impl Default for QueueView {
+    fn default() -> Self {
+        Self::new()
     }
 }

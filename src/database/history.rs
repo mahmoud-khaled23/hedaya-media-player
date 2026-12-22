@@ -76,6 +76,8 @@ pub fn clear_history(conn: &Connection) -> anyhow::Result<usize> {
 }
 
 pub fn history_count(conn: &Connection) -> anyhow::Result<i64> {
-    let count = conn.query_row("SELECT COUNT(*) FROM playback_history", [], |row| row.get(0))?;
+    let count = conn.query_row("SELECT COUNT(*) FROM playback_history", [], |row| {
+        row.get(0)
+    })?;
     Ok(count)
 }

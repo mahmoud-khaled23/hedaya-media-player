@@ -38,9 +38,8 @@ impl FoldersView {
         let rescan_button = gtk::Button::with_label("Rescan");
         rescan_button.set_tooltip_text(Some("Rescan the selected folder, or every folder"));
         let remove_button = gtk::Button::with_label("Remove from Library");
-        remove_button.set_tooltip_text(Some(
-            "Stop scanning this folder. Music files stay on disk.",
-        ));
+        remove_button
+            .set_tooltip_text(Some("Stop scanning this folder. Music files stay on disk."));
         let restore_button = gtk::Button::with_label("Restore Removed Tracks");
         restore_button.set_tooltip_text(Some(
             "Allow previously removed tracks to be indexed again on the next scan",
@@ -172,6 +171,12 @@ impl FoldersView {
         let boxed = item.downcast::<glib::BoxedAnyObject>().ok()?;
         let folder = boxed.borrow::<FolderWrap>().0.clone();
         Some(folder)
+    }
+}
+
+impl Default for FoldersView {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

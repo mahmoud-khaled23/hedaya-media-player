@@ -81,6 +81,7 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %changelog
 * Tue Dec 22 2026 Hedaya Contributors <hedaya@localhost> - 1.1.0-1
 - Everyday library improvements: favorites, history, search, and folder management
+- Keep restored playback position on the track that owns it
 
 * Mon Dec 21 2026 Hedaya Contributors <hedaya@localhost> - 1.0.0-1
 - Initial Fedora package

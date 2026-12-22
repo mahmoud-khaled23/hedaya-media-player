@@ -52,7 +52,10 @@ impl Database {
             .map_err(|_| anyhow::anyhow!("database lock poisoned"))
     }
 
-    pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    pub fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         let conn = self.conn()?;
         f(&conn)
     }

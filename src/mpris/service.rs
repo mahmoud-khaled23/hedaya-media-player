@@ -23,6 +23,7 @@ pub struct MprisSnapshot {
     pub volume: f64,
     pub can_next: bool,
     pub can_prev: bool,
+    pub can_seek: bool,
     pub shuffle: bool,
     pub repeat: String,
 }
@@ -37,6 +38,7 @@ impl Default for MprisSnapshot {
             volume: 1.0,
             can_next: false,
             can_prev: false,
+            can_seek: false,
             shuffle: false,
             repeat: "off".into(),
         }
@@ -71,10 +73,7 @@ impl MprisHandle {
     }
 
     pub fn snapshot(&self) -> MprisSnapshot {
-        self.snapshot
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.snapshot.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 
@@ -248,7 +247,7 @@ impl PlayerInterface {
 
     #[zbus(property)]
     fn can_seek(&self) -> bool {
-        self.handle.snapshot().track.is_some()
+        self.handle.snapshot().can_seek
     }
 
     #[zbus(property)]
@@ -260,9 +259,7 @@ impl PlayerInterface {
     async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
 }
 
-pub fn start_mpris(
-    commands: async_channel::Sender<PlayerCommand>,
-) -> anyhow::Result<MprisHandle> {
+pub fn start_mpris(commands: async_channel::Sender<PlayerCommand>) -> anyhow::Result<MprisHandle> {
     let (notice_tx, notice_rx) = async_channel::unbounded();
     let handle = MprisHandle {
         snapshot: Arc::new(Mutex::new(MprisSnapshot::default())),
@@ -352,7 +349,7 @@ async fn dispatch_notice(
             if last.can_prev != snap.can_prev {
                 player.can_go_previous_changed(emitter).await?;
             }
-            if last.track.is_some() != snap.track.is_some() {
+            if last.can_seek != snap.can_seek {
                 player.can_seek_changed(emitter).await?;
             }
             *last = snap;
@@ -370,6 +367,7 @@ fn properties_changed(previous: &MprisSnapshot, next: &MprisSnapshot) -> bool {
         || (previous.volume - next.volume).abs() > f64::EPSILON
         || previous.can_next != next.can_next
         || previous.can_prev != next.can_prev
+        || previous.can_seek != next.can_seek
         || previous.track.is_some() != next.track.is_some()
 }
 

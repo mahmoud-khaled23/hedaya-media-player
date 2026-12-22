@@ -52,7 +52,15 @@ impl Sidebar {
 
         Self { widget, list }
     }
+}
 
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sidebar {
     pub fn selected_id(&self) -> String {
         self.list
             .selected_row()

@@ -20,7 +20,10 @@ impl PlaybackState {
     }
 
     pub fn is_active(self) -> bool {
-        matches!(self, PlaybackState::Playing | PlaybackState::Paused | PlaybackState::Loading)
+        matches!(
+            self,
+            PlaybackState::Playing | PlaybackState::Paused | PlaybackState::Loading
+        )
     }
 }
 

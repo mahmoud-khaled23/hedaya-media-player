@@ -71,7 +71,11 @@ impl PlaylistView {
                 name.set_text(&playlist.0.name);
             }
             if let Some(meta) = child_named::<gtk::Label>(&row, "meta") {
-                meta.set_text(&format!("{} tracks", playlist.0.track_count));
+                meta.set_text(&crate::utils::text::count_label(
+                    playlist.0.track_count,
+                    "track",
+                    "tracks",
+                ));
             }
         });
         let list = gtk::ListView::new(Some(selection), Some(factory));
@@ -182,11 +186,12 @@ impl PlaylistView {
             self.store
                 .append(&glib::BoxedAnyObject::new(PlaylistWrap(playlist.clone())));
         }
-        self.browse_stack.set_visible_child_name(if playlists.is_empty() {
-            "empty"
-        } else {
-            "list"
-        });
+        self.browse_stack
+            .set_visible_child_name(if playlists.is_empty() {
+                "empty"
+            } else {
+                "list"
+            });
     }
 
     pub fn playlist_at(&self, position: u32) -> Option<Playlist> {
@@ -228,6 +233,12 @@ impl PlaylistView {
     pub fn action_button(&self, name: &str) -> Option<gtk::Button> {
         let detail = self.widget.child_by_name("detail")?;
         find_button(&detail, name)
+    }
+}
+
+impl Default for PlaylistView {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

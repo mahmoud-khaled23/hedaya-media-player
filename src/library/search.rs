@@ -3,12 +3,16 @@ use crate::database::tracks::{self, TrackSort};
 use crate::database::Database;
 use crate::models::{Album, Artist, Playlist, Track};
 
+pub const SEARCH_TRACK_LIMIT: i64 = 200;
+
 #[derive(Debug, Clone, Default)]
 pub struct SearchResults {
     pub tracks: Vec<Track>,
     pub albums: Vec<Album>,
     pub artists: Vec<Artist>,
     pub playlists: Vec<Playlist>,
+    pub track_match_count: i64,
+    pub tracks_truncated: bool,
 }
 
 impl SearchResults {
@@ -30,8 +34,13 @@ pub fn search_all(db: &Database, query: &str) -> anyhow::Result<SearchResults> {
         return Ok(SearchResults::default());
     }
     db.with_conn(|conn| {
+        let track_match_count = tracks::count_matching_tracks(conn, query)?;
+        let tracks =
+            tracks::list_tracks_limited(conn, query, TrackSort::Title, Some(SEARCH_TRACK_LIMIT))?;
         Ok(SearchResults {
-            tracks: tracks::list_tracks_limited(conn, query, TrackSort::Title, Some(200))?,
+            tracks_truncated: track_match_count > tracks.len() as i64,
+            track_match_count,
+            tracks,
             albums: tracks::list_albums(conn, query)?,
             artists: tracks::list_artists(conn, query)?,
             playlists: playlists::search_playlists(conn, query)?,
