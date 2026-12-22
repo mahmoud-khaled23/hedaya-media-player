@@ -1,5 +1,5 @@
 Name:           hedaya
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Lightweight native music player for Fedora Linux
 
@@ -79,5 +79,8 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.hedayaplayer.Hedaya-symbolic.svg
 
 %changelog
+* Tue Dec 22 2026 Hedaya Contributors <hedaya@localhost> - 1.1.0-1
+- Everyday library improvements: favorites, history, search, and folder management
+
 * Mon Dec 21 2026 Hedaya Contributors <hedaya@localhost> - 1.0.0-1
 - Initial Fedora package

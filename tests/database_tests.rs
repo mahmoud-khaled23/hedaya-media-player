@@ -15,7 +15,7 @@ fn schema_and_migrations_apply() {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
         let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
         assert_eq!(fk, 1);
         Ok(())

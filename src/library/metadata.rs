@@ -115,6 +115,8 @@ pub fn read_track(path: &Path) -> anyhow::Result<Track> {
         file_size,
         modified_at,
         date_added: now_unix(),
+        favorite: false,
+        last_played: 0,
     })
 }
 

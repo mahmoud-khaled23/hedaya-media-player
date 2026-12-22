@@ -1,8 +1,12 @@
 pub mod album_view;
 pub mod artist_view;
+pub mod collection_view;
+pub mod folders_view;
 pub mod library_view;
 pub mod now_playing;
 pub mod playback_bar;
 pub mod playlist_view;
+pub mod search_view;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod window;

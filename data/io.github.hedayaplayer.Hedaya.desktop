@@ -10,4 +10,4 @@ Categories=AudioVideo;Audio;Player;GTK;
 Keywords=music;player;audio;library;flac;mp3;
 StartupNotify=true
 DBusActivatable=false
-X-GNOME-UsesNotifications=false
+X-GNOME-UsesNotifications=true

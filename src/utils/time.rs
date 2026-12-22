@@ -13,3 +13,13 @@ pub fn format_ms(ms: u64) -> String {
 pub fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
 }
+
+pub fn format_unix(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "Unknown time".into())
+}

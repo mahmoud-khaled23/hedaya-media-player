@@ -1,7 +1,13 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
+use crate::database::migrations::{fold_search, search_text_for};
 use crate::models::{Album, Artist, Track};
 use crate::utils::time::now_unix;
+
+const TRACK_SELECT: &str = "SELECT tracks.*, EXISTS(
+        SELECT 1 FROM favorites WHERE favorites.track_id = tracks.id
+    ) AS favorite
+    FROM tracks";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackSort {
@@ -31,7 +37,8 @@ impl TrackSort {
     }
 }
 
-fn map_track(row: &Row<'_>) -> rusqlite::Result<Track> {
+pub(crate) fn map_track(row: &Row<'_>) -> rusqlite::Result<Track> {
+    let favorite = row.get::<_, i64>("favorite").unwrap_or(0) != 0;
     Ok(Track {
         id: row.get("id")?,
         path: row.get("path")?,
@@ -47,15 +54,27 @@ fn map_track(row: &Row<'_>) -> rusqlite::Result<Track> {
         file_size: row.get("file_size")?,
         modified_at: row.get("modified_at")?,
         date_added: row.get("date_added")?,
+        favorite,
+        last_played: row.get::<_, i64>("last_played").unwrap_or(0),
     })
 }
 
+fn collect_tracks(stmt: &mut rusqlite::Statement<'_>, params: impl rusqlite::Params) -> anyhow::Result<Vec<Track>> {
+    let rows = stmt.query_map(params, map_track)?;
+    let mut tracks = Vec::new();
+    for row in rows {
+        tracks.push(row?);
+    }
+    Ok(tracks)
+}
+
 pub fn upsert_track(conn: &Connection, track: &Track) -> anyhow::Result<i64> {
+    let search_text = search_text_for(&track.title, &track.artist, &track.album, &track.album_artist);
     conn.execute(
         "INSERT INTO tracks (
             path, title, artist, album, album_artist, track_number, disc_number,
-            duration_ms, format, artwork_path, file_size, modified_at, date_added
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            duration_ms, format, artwork_path, file_size, modified_at, date_added, search_text
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
         ON CONFLICT(path) DO UPDATE SET
             title = excluded.title,
             artist = excluded.artist,
@@ -67,7 +86,8 @@ pub fn upsert_track(conn: &Connection, track: &Track) -> anyhow::Result<i64> {
             format = excluded.format,
             artwork_path = excluded.artwork_path,
             file_size = excluded.file_size,
-            modified_at = excluded.modified_at",
+            modified_at = excluded.modified_at,
+            search_text = excluded.search_text",
         params![
             track.path,
             track.title,
@@ -86,6 +106,7 @@ pub fn upsert_track(conn: &Connection, track: &Track) -> anyhow::Result<i64> {
             } else {
                 track.date_added
             },
+            search_text,
         ],
     )?;
     let id: i64 = conn.query_row(
@@ -97,20 +118,14 @@ pub fn upsert_track(conn: &Connection, track: &Track) -> anyhow::Result<i64> {
 }
 
 pub fn get_track(conn: &Connection, id: i64) -> anyhow::Result<Option<Track>> {
-    let track = conn
-        .query_row("SELECT * FROM tracks WHERE id = ?1", params![id], map_track)
-        .optional()?;
+    let sql = format!("{TRACK_SELECT} WHERE tracks.id = ?1");
+    let track = conn.query_row(&sql, params![id], map_track).optional()?;
     Ok(track)
 }
 
 pub fn get_track_by_path(conn: &Connection, path: &str) -> anyhow::Result<Option<Track>> {
-    let track = conn
-        .query_row(
-            "SELECT * FROM tracks WHERE path = ?1",
-            params![path],
-            map_track,
-        )
-        .optional()?;
+    let sql = format!("{TRACK_SELECT} WHERE tracks.path = ?1");
+    let track = conn.query_row(&sql, params![path], map_track).optional()?;
     Ok(track)
 }
 
@@ -119,21 +134,34 @@ pub fn list_tracks(
     query: &str,
     sort: TrackSort,
 ) -> anyhow::Result<Vec<Track>> {
+    list_tracks_limited(conn, query, sort, None)
+}
+
+pub fn list_tracks_limited(
+    conn: &Connection,
+    query: &str,
+    sort: TrackSort,
+    limit: Option<i64>,
+) -> anyhow::Result<Vec<Track>> {
+    let folded = fold_search(query);
+    let like = format!("%{}%", escape_like(&folded));
+    let limit_sql = match limit {
+        Some(n) if n > 0 => format!(" LIMIT {n}"),
+        _ => String::new(),
+    };
     let sql = format!(
-        "SELECT * FROM tracks
-         WHERE (?1 = '' OR title LIKE ?2 ESCAPE '\\' OR artist LIKE ?2 ESCAPE '\\'
-                OR album LIKE ?2 ESCAPE '\\' OR album_artist LIKE ?2 ESCAPE '\\')
-         ORDER BY {}",
+        "{TRACK_SELECT}
+         WHERE (?1 = '' OR tracks.search_text LIKE ?2 ESCAPE '\\')
+         ORDER BY {}{limit_sql}",
         sort.as_sql()
     );
-    let like = format!("%{}%", escape_like(query));
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![query, like], map_track)?;
-    let mut tracks = Vec::new();
-    for row in rows {
-        tracks.push(row?);
-    }
-    Ok(tracks)
+    collect_tracks(&mut stmt, params![folded, like])
+}
+
+pub fn recently_added(conn: &Connection, limit: i64) -> anyhow::Result<Vec<Track>> {
+    let limit = limit.clamp(1, 2000);
+    list_tracks_limited(conn, "", TrackSort::DateAdded, Some(limit))
 }
 
 pub fn tracks_by_ids(conn: &Connection, ids: &[i64]) -> anyhow::Result<Vec<Track>> {
@@ -152,7 +180,8 @@ pub fn count_tracks(conn: &Connection) -> anyhow::Result<i64> {
 }
 
 pub fn list_albums(conn: &Connection, query: &str) -> anyhow::Result<Vec<Album>> {
-    let like = format!("%{}%", escape_like(query));
+    let folded = fold_search(query);
+    let like = format!("%{}%", escape_like(&folded));
     let mut stmt = conn.prepare(
         "SELECT
             CASE WHEN album = '' THEN 'Unknown Album' ELSE album END AS album_name,
@@ -164,12 +193,11 @@ pub fn list_albums(conn: &Connection, query: &str) -> anyhow::Result<Vec<Album>>
             MAX(artwork_path) AS artwork_path,
             COUNT(*) AS track_count
          FROM tracks
-         WHERE (?1 = '' OR album LIKE ?2 ESCAPE '\\' OR artist LIKE ?2 ESCAPE '\\'
-                OR album_artist LIKE ?2 ESCAPE '\\')
+         WHERE (?1 = '' OR search_text LIKE ?2 ESCAPE '\\')
          GROUP BY album_name, album_artist_name
          ORDER BY album_artist_name COLLATE NOCASE, album_name COLLATE NOCASE",
     )?;
-    let rows = stmt.query_map(params![query, like], |row| {
+    let rows = stmt.query_map(params![folded, like], |row| {
         Ok(Album {
             name: row.get(0)?,
             artist: row.get(1)?,
@@ -186,9 +214,8 @@ pub fn list_albums(conn: &Connection, query: &str) -> anyhow::Result<Vec<Album>>
 }
 
 pub fn album_tracks(conn: &Connection, album: &str, artist: &str) -> anyhow::Result<Vec<Track>> {
-    let album_value = if album == "Unknown Album" { "" } else { album };
-    let mut stmt = conn.prepare(
-        "SELECT * FROM tracks
+    let sql = format!(
+        "{TRACK_SELECT}
          WHERE (CASE WHEN album = '' THEN 'Unknown Album' ELSE album END) = ?1
            AND (
                 CASE
@@ -197,19 +224,15 @@ pub fn album_tracks(conn: &Connection, album: &str, artist: &str) -> anyhow::Res
                     ELSE 'Unknown Artist'
                 END
            ) = ?2
-         ORDER BY disc_number ASC, track_number ASC, title COLLATE NOCASE ASC",
-    )?;
-    let rows = stmt.query_map(params![album, artist], map_track)?;
-    let mut tracks = Vec::new();
-    for row in rows {
-        tracks.push(row?);
-    }
-    let _ = album_value;
-    Ok(tracks)
+         ORDER BY disc_number ASC, track_number ASC, title COLLATE NOCASE ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    collect_tracks(&mut stmt, params![album, artist])
 }
 
 pub fn list_artists(conn: &Connection, query: &str) -> anyhow::Result<Vec<Artist>> {
-    let like = format!("%{}%", escape_like(query));
+    let folded = fold_search(query);
+    let like = format!("%{}%", escape_like(&folded));
     let mut stmt = conn.prepare(
         "SELECT
             CASE
@@ -218,17 +241,19 @@ pub fn list_artists(conn: &Connection, query: &str) -> anyhow::Result<Vec<Artist
                 ELSE 'Unknown Artist'
             END AS artist_name,
             COUNT(DISTINCT CASE WHEN album = '' THEN 'Unknown Album' ELSE album END) AS album_count,
-            COUNT(*) AS track_count
+            COUNT(*) AS track_count,
+            MAX(artwork_path) AS artwork_path
          FROM tracks
-         WHERE (?1 = '' OR artist LIKE ?2 ESCAPE '\\' OR album_artist LIKE ?2 ESCAPE '\\')
+         WHERE (?1 = '' OR search_text LIKE ?2 ESCAPE '\\')
          GROUP BY artist_name
          ORDER BY artist_name COLLATE NOCASE",
     )?;
-    let rows = stmt.query_map(params![query, like], |row| {
+    let rows = stmt.query_map(params![folded, like], |row| {
         Ok(Artist {
             name: row.get(0)?,
             album_count: row.get(1)?,
             track_count: row.get(2)?,
+            artwork_path: row.get(3)?,
         })
     })?;
     let mut artists = Vec::new();
@@ -239,8 +264,8 @@ pub fn list_artists(conn: &Connection, query: &str) -> anyhow::Result<Vec<Artist
 }
 
 pub fn artist_tracks(conn: &Connection, artist: &str) -> anyhow::Result<Vec<Track>> {
-    let mut stmt = conn.prepare(
-        "SELECT * FROM tracks
+    let sql = format!(
+        "{TRACK_SELECT}
          WHERE (
             CASE
                 WHEN album_artist != '' THEN album_artist
@@ -248,14 +273,10 @@ pub fn artist_tracks(conn: &Connection, artist: &str) -> anyhow::Result<Vec<Trac
                 ELSE 'Unknown Artist'
             END
          ) = ?1
-         ORDER BY album COLLATE NOCASE, disc_number ASC, track_number ASC, title COLLATE NOCASE",
-    )?;
-    let rows = stmt.query_map(params![artist], map_track)?;
-    let mut tracks = Vec::new();
-    for row in rows {
-        tracks.push(row?);
-    }
-    Ok(tracks)
+         ORDER BY album COLLATE NOCASE, disc_number ASC, track_number ASC, title COLLATE NOCASE"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    collect_tracks(&mut stmt, params![artist])
 }
 
 pub fn fingerprint(conn: &Connection, path: &str) -> anyhow::Result<Option<(i64, i64, i64)>> {
@@ -270,19 +291,11 @@ pub fn fingerprint(conn: &Connection, path: &str) -> anyhow::Result<Option<(i64,
 }
 
 pub fn tracks_under_folder(conn: &Connection, folder: &str) -> anyhow::Result<Vec<Track>> {
-    let prefix = if folder.ends_with('/') {
-        folder.to_string()
-    } else {
-        format!("{folder}/")
-    };
-    let mut stmt = conn.prepare("SELECT * FROM tracks WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'")?;
+    let prefix = folder_prefix(folder);
     let like = format!("{}%", escape_like(&prefix));
-    let rows = stmt.query_map(params![folder, like], map_track)?;
-    let mut tracks = Vec::new();
-    for row in rows {
-        tracks.push(row?);
-    }
-    Ok(tracks)
+    let sql = format!("{TRACK_SELECT} WHERE tracks.path = ?1 OR tracks.path LIKE ?2 ESCAPE '\\'");
+    let mut stmt = conn.prepare(&sql)?;
+    collect_tracks(&mut stmt, params![folder, like])
 }
 
 pub fn update_path(conn: &Connection, id: i64, new_path: &str) -> anyhow::Result<()> {
@@ -296,6 +309,60 @@ pub fn update_path(conn: &Connection, id: i64, new_path: &str) -> anyhow::Result
 pub fn delete_track(conn: &Connection, id: i64) -> anyhow::Result<()> {
     conn.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
     Ok(())
+}
+
+/// Remove tracks from the library index without touching music files.
+pub fn remove_tracks_from_library(conn: &Connection, ids: &[i64]) -> anyhow::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut removed = 0usize;
+    for id in ids {
+        let path: Option<String> = tx
+            .query_row("SELECT path FROM tracks WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(path) = path else {
+            continue;
+        };
+        tx.execute(
+            "INSERT INTO library_exclusions (path, excluded_at) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET excluded_at = excluded.excluded_at",
+            params![path, now_unix()],
+        )?;
+        tx.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
+        removed += 1;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
+pub fn is_excluded(conn: &Connection, path: &str) -> anyhow::Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM library_exclusions WHERE path = ?1",
+            params![path],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+pub fn clear_exclusion(conn: &Connection, path: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM library_exclusions WHERE path = ?1",
+        params![path],
+    )?;
+    Ok(())
+}
+
+pub fn exclusion_count(conn: &Connection) -> anyhow::Result<i64> {
+    let count = conn.query_row("SELECT COUNT(*) FROM library_exclusions", [], |row| row.get(0))?;
+    Ok(count)
+}
+
+pub fn restore_exclusions(conn: &Connection) -> anyhow::Result<usize> {
+    let changed = conn.execute("DELETE FROM library_exclusions", [])?;
+    Ok(changed)
 }
 
 pub fn add_folder(conn: &Connection, path: &str) -> anyhow::Result<i64> {
@@ -335,6 +402,46 @@ pub fn remove_folder(conn: &Connection, path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Stop scanning a folder and drop its indexed tracks. Source files stay on disk.
+pub fn remove_folder_from_library(conn: &Connection, path: &str) -> anyhow::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let remaining = {
+        let mut stmt = tx.prepare("SELECT path FROM music_folders WHERE path != ?1")?;
+        let rows = stmt.query_map(params![path], |row| row.get::<_, String>(0))?;
+        let mut folders = Vec::new();
+        for row in rows {
+            folders.push(row?);
+        }
+        folders
+    };
+    let tracks = {
+        let prefix = folder_prefix(path);
+        let like = format!("{}%", escape_like(&prefix));
+        let mut stmt = tx.prepare(
+            "SELECT id, path FROM tracks WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
+        )?;
+        let rows = stmt.query_map(params![path, like], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            tracks.push(row?);
+        }
+        tracks
+    };
+    let mut removed = 0usize;
+    for (id, track_path) in tracks {
+        if remaining.iter().any(|folder| path_is_under(&track_path, folder)) {
+            continue;
+        }
+        tx.execute("DELETE FROM tracks WHERE id = ?1", params![id])?;
+        removed += 1;
+    }
+    tx.execute("DELETE FROM music_folders WHERE path = ?1", params![path])?;
+    tx.commit()?;
+    Ok(removed)
+}
+
 pub fn get_state(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
     let value = conn
         .query_row(
@@ -355,9 +462,25 @@ pub fn set_state(conn: &Connection, key: &str, value: &str) -> anyhow::Result<()
     Ok(())
 }
 
-fn escape_like(input: &str) -> String {
+pub fn escape_like(input: &str) -> String {
     input
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+fn folder_prefix(folder: &str) -> String {
+    if folder.ends_with('/') {
+        folder.to_string()
+    } else {
+        format!("{folder}/")
+    }
+}
+
+pub fn path_is_under(path: &str, folder: &str) -> bool {
+    if path == folder {
+        return true;
+    }
+    let prefix = folder_prefix(folder);
+    path.starts_with(&prefix)
 }

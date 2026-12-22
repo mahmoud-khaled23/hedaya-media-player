@@ -63,6 +63,8 @@ pub fn sample_track(id: i64, title: &str) -> Track {
         file_size: 1000,
         modified_at: 1,
         date_added: 1,
+        favorite: false,
+        last_played: 0,
     }
 }
 

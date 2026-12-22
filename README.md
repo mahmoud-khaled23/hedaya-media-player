@@ -6,7 +6,9 @@ Hedaya is a lightweight, offline-first music player for Fedora Linux and the GNO
 
 - Native GNOME interface with adaptive light and dark appearance
 - Local library scanning with search and sorting
-- Album, artist, playlist, and queue views
+- Favorites, recently played, and recently added views
+- Album, artist, playlist, queue, and folder views
+- Global search, context menus, multi-select actions, and drag and drop
 - Real GStreamer playback: play, pause, seek, volume, shuffle, and repeat
 - Gapless playback using `playbin` `about-to-finish`
 - Persistent custom playlists
@@ -46,15 +48,22 @@ hedaya --scan ~/Music
 
 1. Launch Hedaya.
 2. Use the folder button to add one or more music folders.
-3. Browse Library, Albums, Artists, Playlists, or Queue.
-4. Double-click a track to play it, or use the library action buttons to play next, enqueue, or add to a playlist.
-5. Control playback from the bottom bar, keyboard, or MPRIS.
+3. Browse Library, Favorites, Recently Played, Recently Added, Albums, Artists, Playlists, Queue, or Folders.
+4. Double-click a track to play it. Right-click tracks, albums, artists, and playlists for more actions. Ctrl-click or Shift-click selects multiple tracks.
+5. Drop audio files or music folders onto the window to import or scan them. Drag tracks onto a playlist or the queue.
+6. Control playback from the bottom bar, keyboard, or MPRIS.
 
 Keyboard shortcuts:
 
-- `Space`: play/pause
-- `Left`: previous
-- `Right`: next
+- `Space`: play/pause, unless a text field is focused
+- `Left` / `Right`: previous / next, unless a text field is focused
+- `Ctrl+F`: focus search
+- `Ctrl+N`: create playlist
+- `Ctrl+Q`: quit
+- `Ctrl+Up` / `Ctrl+Down`: volume
+- `Escape`: clear search, leave a detail view, or clear the selection
+
+Removing a track or folder from the library never deletes music files. Removed tracks stay out of later scans until you restore them from Folders.
 
 User data locations:
 
@@ -149,7 +158,7 @@ If the session bus is unavailable, Hedaya continues without MPRIS.
 cargo test -- --test-threads=1
 ```
 
-Hardware-independent tests cover the database, playlists, queue, and library scanner.
+Hardware-independent tests cover the database, migrations, favorites, playback history, search, playlists, queue, folder management, drag-and-drop classification, keyboard shortcut rules, and the library scanner.
 
 Playback and MPRIS tests need a functioning GStreamer stack and, for MPRIS, a session D-Bus. Playback tests use generated fixtures and `fakesink`; they do not touch personal music files.
 
@@ -177,7 +186,15 @@ Measured on this Fedora 42 workstation with the release build:
 | SQLite list of 20,000 tracks | 64.7 ms |
 | SQLite search of 20,000 tracks | 6.8 ms |
 
-Debug builds use more memory than release builds. The 20,000-track figures are SQLite query times for the same list and search statements Hedaya uses.
+Hedaya 1.1 was measured again from the extracted RPM binary, with an empty library and isolated user directories:
+
+| Metric | Result |
+|---|---|
+| Cold startup to MPRIS registration | 382 ms |
+| Idle RSS after the window settled | 106,280 KB (~104 MB) |
+| Idle CPU ticks over 5 seconds | 0 |
+
+Debug builds use more memory than release builds. The 20,000-track figures are SQLite query times for the same list and search statements Hedaya uses. Search now matches a stored Unicode-folded `search_text` column. Global search returns at most 200 tracks.
 
 ## Troubleshooting
 

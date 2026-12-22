@@ -6,6 +6,7 @@ use crate::audio::events::EngineEvent;
 use crate::audio::gapless::next_gapless_track;
 use crate::audio::queue::Queue;
 use crate::config::PREVIOUS_RESTART_MS;
+use crate::database::history;
 use crate::database::tracks;
 use crate::database::Database;
 use crate::models::{PlaybackState, RepeatMode, Track};
@@ -117,6 +118,13 @@ impl PlaybackController {
         self.arm_gapless();
     }
 
+    pub fn play_next_many(&mut self, tracks: Vec<Track>) {
+        for track in tracks.into_iter().rev() {
+            self.queue.play_next(track);
+        }
+        self.arm_gapless();
+    }
+
     pub fn play(&mut self) -> anyhow::Result<()> {
         match self.engine.state() {
             PlaybackState::Paused | PlaybackState::Stopped => self.engine.play(),
@@ -211,6 +219,16 @@ impl PlaybackController {
     pub fn on_track_changed_from_engine(&mut self, track: &Track) {
         let _ = self.queue.jump_to_track_id(track.id);
         self.arm_gapless();
+        self.record_history(track.id);
+    }
+
+    fn record_history(&self, track_id: i64) {
+        if let Err(err) = self
+            .db
+            .with_conn(|conn| history::record_play(conn, track_id).map(|_| ()))
+        {
+            tracing::warn!("failed to record playback history: {err}");
+        }
     }
 
     pub fn drop_missing_tracks(&mut self) {
@@ -272,6 +290,7 @@ impl PlaybackController {
             Ok(()) => {
                 self.last_error = None;
                 self.arm_gapless();
+                self.record_history(track.id);
                 Ok(())
             }
             Err(err) => {

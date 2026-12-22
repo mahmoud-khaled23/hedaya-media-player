@@ -16,6 +16,10 @@ pub struct Track {
     pub file_size: i64,
     pub modified_at: i64,
     pub date_added: i64,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub last_played: i64,
 }
 
 impl Track {
@@ -67,4 +71,12 @@ pub struct Artist {
     pub name: String,
     pub album_count: i64,
     pub track_count: i64,
+    pub artwork_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub track: Track,
+    pub last_played: i64,
+    pub play_count: i64,
 }

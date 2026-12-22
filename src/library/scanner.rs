@@ -51,7 +51,6 @@ impl Scanner {
     where
         F: FnMut(ScanProgress),
     {
-        self.reset_cancel();
         let folder = folder
             .canonicalize()
             .unwrap_or_else(|_| folder.to_path_buf());
@@ -133,9 +132,28 @@ impl Scanner {
         Ok(progress)
     }
 
-    fn index_file(&self, file: &Path) -> anyhow::Result<Option<Track>> {
+    pub fn import_file(&self, file: &Path) -> anyhow::Result<Option<Track>> {
         let abs = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let path_str = abs.to_string_lossy().to_string();
+        self.db
+            .with_conn(|conn| tracks::clear_exclusion(conn, &path_str))?;
+        self.index_file_inner(&abs, false)
+    }
+
+    fn index_file(&self, file: &Path) -> anyhow::Result<Option<Track>> {
+        self.index_file_inner(file, true)
+    }
+
+    fn index_file_inner(&self, file: &Path, honor_exclusions: bool) -> anyhow::Result<Option<Track>> {
+        let abs = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        let path_str = abs.to_string_lossy().to_string();
+        if honor_exclusions
+            && self
+                .db
+                .with_conn(|conn| tracks::is_excluded(conn, &path_str))?
+        {
+            return Ok(None);
+        }
         let meta = std::fs::metadata(&abs)?;
         let file_size = meta.len() as i64;
         let modified_at = meta

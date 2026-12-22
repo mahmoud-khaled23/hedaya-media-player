@@ -16,10 +16,14 @@ impl Sidebar {
 
         for (id, label, icon) in [
             ("library", "Library", "audio-x-generic-symbolic"),
+            ("favorites", "Favorites", "starred-symbolic"),
+            ("recent", "Recently Played", "document-open-recent-symbolic"),
+            ("added", "Recently Added", "list-add-symbolic"),
             ("albums", "Albums", "media-optical-symbolic"),
             ("artists", "Artists", "avatar-default-symbolic"),
             ("playlists", "Playlists", "view-list-symbolic"),
             ("queue", "Queue", "media-playlist-consecutive-symbolic"),
+            ("folders", "Folders", "folder-symbolic"),
         ] {
             let row = gtk::ListBoxRow::new();
             row.set_widget_name(id);

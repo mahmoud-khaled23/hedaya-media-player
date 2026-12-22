@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::database::tracks;
+use crate::database::migrations::fold_search;
 use crate::models::{Playlist, Track};
 use crate::utils::time::now_unix;
 
@@ -52,6 +53,31 @@ pub fn list_playlists(conn: &Connection) -> anyhow::Result<Vec<Playlist>> {
     Ok(playlists)
 }
 
+pub fn search_playlists(conn: &Connection, query: &str) -> anyhow::Result<Vec<Playlist>> {
+    let folded = fold_search(query);
+    let playlists = list_playlists(conn)?;
+    if folded.is_empty() {
+        return Ok(playlists);
+    }
+    Ok(playlists
+        .into_iter()
+        .filter(|playlist| fold_search(&playlist.name).contains(&folded))
+        .collect())
+}
+
+pub fn add_tracks(conn: &Connection, playlist_id: i64, track_ids: &[i64]) -> anyhow::Result<usize> {
+    let mut added = 0usize;
+    for track_id in track_ids {
+        let before = playlist_tracks(conn, playlist_id)?.len();
+        add_track(conn, playlist_id, *track_id)?;
+        let after = playlist_tracks(conn, playlist_id)?.len();
+        if after > before {
+            added += 1;
+        }
+    }
+    Ok(added)
+}
+
 pub fn get_playlist(conn: &Connection, id: i64) -> anyhow::Result<Option<Playlist>> {
     let playlist = conn
         .query_row(
@@ -69,29 +95,15 @@ pub fn get_playlist(conn: &Connection, id: i64) -> anyhow::Result<Option<Playlis
 
 pub fn playlist_tracks(conn: &Connection, playlist_id: i64) -> anyhow::Result<Vec<Track>> {
     let mut stmt = conn.prepare(
-        "SELECT t.* FROM playlist_tracks pt
+        "SELECT t.*, EXISTS(
+            SELECT 1 FROM favorites WHERE favorites.track_id = t.id
+         ) AS favorite
+         FROM playlist_tracks pt
          JOIN tracks t ON t.id = pt.track_id
          WHERE pt.playlist_id = ?1
          ORDER BY pt.position ASC",
     )?;
-    let rows = stmt.query_map(params![playlist_id], |row| {
-        Ok(Track {
-            id: row.get("id")?,
-            path: row.get("path")?,
-            title: row.get("title")?,
-            artist: row.get("artist")?,
-            album: row.get("album")?,
-            album_artist: row.get("album_artist")?,
-            track_number: row.get("track_number")?,
-            disc_number: row.get("disc_number")?,
-            duration_ms: row.get::<_, i64>("duration_ms")? as u64,
-            format: row.get("format")?,
-            artwork_path: row.get("artwork_path")?,
-            file_size: row.get("file_size")?,
-            modified_at: row.get("modified_at")?,
-            date_added: row.get("date_added")?,
-        })
-    })?;
+    let rows = stmt.query_map(params![playlist_id], tracks::map_track)?;
     let mut tracks = Vec::new();
     for row in rows {
         tracks.push(row?);

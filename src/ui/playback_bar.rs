@@ -41,12 +41,12 @@ impl PlaybackBar {
         meta.append(&artist);
 
         let prev = gtk::Button::from_icon_name("media-skip-backward-symbolic");
-        prev.set_tooltip_text(Some("Previous"));
+        prev.set_tooltip_text(Some("Previous (Left)"));
         let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
-        play.set_tooltip_text(Some("Play"));
+        play.set_tooltip_text(Some("Play (Space)"));
         play.add_css_class("suggested-action");
         let next = gtk::Button::from_icon_name("media-skip-forward-symbolic");
-        next.set_tooltip_text(Some("Next"));
+        next.set_tooltip_text(Some("Next (Right)"));
         let transport = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         transport.append(&prev);
         transport.append(&play);
@@ -75,7 +75,7 @@ impl PlaybackBar {
         volume.set_value(1.0);
         volume.set_draw_value(false);
         volume.set_size_request(100, -1);
-        volume.set_tooltip_text(Some("Volume"));
+        volume.set_tooltip_text(Some("Volume (Ctrl+Up / Ctrl+Down)"));
 
         let extras = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         extras.append(&shuffle);
@@ -142,8 +142,11 @@ impl PlaybackBar {
         } else {
             "media-playback-start-symbolic"
         });
-        self.play
-            .set_tooltip_text(Some(if playing { "Pause" } else { "Play" }));
+        self.play.set_tooltip_text(Some(if playing {
+            "Pause (Space)"
+        } else {
+            "Play (Space)"
+        }));
     }
 
     pub fn set_progress(&self, position_ms: u64, duration_ms: u64, seeking: bool) {

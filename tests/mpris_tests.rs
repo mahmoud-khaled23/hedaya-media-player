@@ -36,6 +36,8 @@ fn mpris_registers_and_accepts_commands() {
         file_size: 1,
         modified_at: 1,
         date_added: 1,
+        favorite: false,
+        last_played: 0,
     };
     handle.update(MprisSnapshot {
         state: PlaybackState::Paused,

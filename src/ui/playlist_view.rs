@@ -2,8 +2,10 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
+use libadwaita as adw;
+
 use crate::models::{Playlist, Track};
-use crate::ui::library_view::track_factory;
+use crate::ui::library_view::{empty_page, fill_store, selected_tracks, track_list_view};
 
 #[derive(Clone)]
 struct PlaylistWrap(Playlist);
@@ -22,12 +24,17 @@ pub struct PlaylistView {
     pub rename_button: gtk::Button,
     pub delete_button: gtk::Button,
     pub add_queue_button: gtk::Button,
+    pub empty: adw::StatusPage,
+    pub browse_stack: gtk::Stack,
+    pub detail_empty: adw::StatusPage,
+    pub detail_stack: gtk::Stack,
 }
 
 impl PlaylistView {
     pub fn new() -> Self {
         let new_button = gtk::Button::with_label("New Playlist");
         new_button.add_css_class("suggested-action");
+        new_button.set_tooltip_text(Some("Create a playlist (Ctrl+N)"));
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::SingleSelection::new(Some(store.clone()));
@@ -59,6 +66,7 @@ impl PlaylistView {
                 return;
             };
             let playlist = obj.borrow::<PlaylistWrap>();
+            row.set_widget_name(&format!("pos-{}", item.position()));
             if let Some(name) = child_named::<gtk::Label>(&row, "name") {
                 name.set_text(&playlist.0.name);
             }
@@ -67,17 +75,27 @@ impl PlaylistView {
             }
         });
         let list = gtk::ListView::new(Some(selection), Some(factory));
+        list.add_css_class("boxed-list");
         let scrolled = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .child(&list)
             .build();
-        let browse = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        browse.set_margin_top(8);
-        browse.set_margin_bottom(8);
-        browse.set_margin_start(8);
-        browse.set_margin_end(8);
+        let empty = empty_page(
+            "view-list-symbolic",
+            "No playlists",
+            "Create a playlist to group tracks. Ctrl+N also creates a playlist.",
+        );
+        let browse_stack = gtk::Stack::new();
+        browse_stack.set_vexpand(true);
+        browse_stack.add_named(&scrolled, Some("list"));
+        browse_stack.add_named(&empty, Some("empty"));
+        let browse = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        browse.set_margin_top(12);
+        browse.set_margin_bottom(12);
+        browse.set_margin_start(12);
+        browse.set_margin_end(12);
         browse.append(&new_button);
-        browse.append(&scrolled);
+        browse.append(&browse_stack);
 
         let back = gtk::Button::from_icon_name("go-previous-symbolic");
         let detail_title = gtk::Label::new(Some("Playlist"));
@@ -99,13 +117,20 @@ impl PlaylistView {
         header.append(&rename_button);
         header.append(&delete_button);
 
-        let detail_store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let detail_selection = gtk::SingleSelection::new(Some(detail_store.clone()));
-        let detail_list = gtk::ListView::new(Some(detail_selection), Some(track_factory()));
+        let (detail_list, detail_store) = track_list_view();
         let detail_scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .child(&detail_list)
             .build();
+        let detail_empty = empty_page(
+            "view-list-symbolic",
+            "Empty playlist",
+            "Add tracks from the library, or drag tracks onto this playlist.",
+        );
+        let detail_stack = gtk::Stack::new();
+        detail_stack.set_vexpand(true);
+        detail_stack.add_named(&detail_scroll, Some("list"));
+        detail_stack.add_named(&detail_empty, Some("empty"));
 
         let move_up = gtk::Button::with_label("Move Up");
         move_up.set_widget_name("move-up");
@@ -125,7 +150,7 @@ impl PlaylistView {
         detail.set_margin_end(8);
         detail.append(&header);
         detail.append(&actions);
-        detail.append(&detail_scroll);
+        detail.append(&detail_stack);
 
         let widget = gtk::Stack::new();
         widget.add_named(&browse, Some("browse"));
@@ -144,6 +169,10 @@ impl PlaylistView {
             rename_button,
             delete_button,
             add_queue_button,
+            empty,
+            browse_stack,
+            detail_empty,
+            detail_stack,
         }
     }
 
@@ -153,6 +182,19 @@ impl PlaylistView {
             self.store
                 .append(&glib::BoxedAnyObject::new(PlaylistWrap(playlist.clone())));
         }
+        self.browse_stack.set_visible_child_name(if playlists.is_empty() {
+            "empty"
+        } else {
+            "list"
+        });
+    }
+
+    pub fn playlist_at(&self, position: u32) -> Option<Playlist> {
+        let model = self.list.model()?;
+        let item = model.item(position)?;
+        let boxed = item.downcast::<glib::BoxedAnyObject>().ok()?;
+        let playlist = boxed.borrow::<PlaylistWrap>().0.clone();
+        Some(playlist)
     }
 
     pub fn selected_playlist(&self) -> Option<Playlist> {
@@ -165,11 +207,9 @@ impl PlaylistView {
 
     pub fn show_playlist(&self, playlist: &Playlist, tracks: &[Track]) {
         self.detail_title.set_text(&playlist.name);
-        self.detail_store.remove_all();
-        for track in tracks {
-            self.detail_store
-                .append(&glib::BoxedAnyObject::new(track.clone()));
-        }
+        fill_store(&self.detail_store, tracks);
+        self.detail_stack
+            .set_visible_child_name(if tracks.is_empty() { "empty" } else { "list" });
         self.widget.set_visible_child_name("detail");
     }
 
@@ -178,15 +218,11 @@ impl PlaylistView {
     }
 
     pub fn selected_detail_track(&self) -> Option<Track> {
-        let selection = self
-            .detail_list
-            .model()?
-            .downcast::<gtk::SingleSelection>()
-            .ok()?;
-        let item = selection.selected_item()?;
-        let boxed = item.downcast::<glib::BoxedAnyObject>().ok()?;
-        let track = boxed.borrow::<Track>().clone();
-        Some(track)
+        selected_tracks(&self.detail_list).into_iter().next()
+    }
+
+    pub fn selected_detail_tracks(&self) -> Vec<Track> {
+        selected_tracks(&self.detail_list)
     }
 
     pub fn action_button(&self, name: &str) -> Option<gtk::Button> {
