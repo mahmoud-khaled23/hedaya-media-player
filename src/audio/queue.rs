@@ -44,6 +44,14 @@ impl Queue {
         &self.tracks
     }
 
+    /// Refreshes cached favorite flags from the database so queue rows match
+    /// the rest of the library after a favorite toggle.
+    pub fn sync_favorites(&mut self, favorite_ids: &std::collections::HashSet<i64>) {
+        for track in &mut self.tracks {
+            track.favorite = favorite_ids.contains(&track.id);
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.tracks.len()
     }

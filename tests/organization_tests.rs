@@ -350,6 +350,28 @@ fn removing_tracks_and_folders_leaves_files_alone() {
 }
 
 #[test]
+fn favorites_are_duplicate_safe_and_ids_match_storage() {
+    let (_dir, db) = temp_db();
+    let a = insert(&db, "A", "Artist", "Album", 1);
+    let b = insert(&db, "B", "Artist", "Album", 2);
+    db.with_conn(|conn| {
+        assert_eq!(favorites::set_favorites(conn, &[a, a, b], true)?, 2);
+        assert_eq!(favorites::set_favorites(conn, &[a, a, b], true)?, 0);
+        assert_eq!(favorites::count_favorites(conn)?, 2);
+        let ids = favorites::favorite_ids(conn)?;
+        assert!(ids.contains(&a));
+        assert!(ids.contains(&b));
+        assert_eq!(ids.len(), 2);
+        assert_eq!(favorites::set_favorites(conn, &[a, a], false)?, 1);
+        let ids = favorites::favorite_ids(conn)?;
+        assert!(!ids.contains(&a));
+        assert!(ids.contains(&b));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn batch_playlist_and_favorite_operations() {
     let (_dir, db) = temp_db();
     let a = insert(&db, "A", "Artist", "Album", 1);
@@ -467,5 +489,40 @@ fn keyboard_shortcuts_respect_text_focus() {
             ..typing
         }),
         Some(ShortcutAction::VolumeUp)
+    );
+    assert_eq!(
+        resolve_shortcut(ShortcutInput {
+            key: "Left",
+            alt: true,
+            text_focused: false,
+            ..typing
+        }),
+        Some(ShortcutAction::SeekBackward)
+    );
+    assert_eq!(
+        resolve_shortcut(ShortcutInput {
+            key: "Right",
+            alt: true,
+            text_focused: false,
+            ..typing
+        }),
+        Some(ShortcutAction::SeekForward)
+    );
+    assert_eq!(
+        resolve_shortcut(ShortcutInput {
+            key: "Left",
+            alt: true,
+            text_focused: true,
+            ..typing
+        }),
+        None
+    );
+    assert_eq!(
+        resolve_shortcut(ShortcutInput {
+            key: "Right",
+            text_focused: false,
+            ..typing
+        }),
+        Some(ShortcutAction::Next)
     );
 }

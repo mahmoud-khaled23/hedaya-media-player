@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,11 @@ use hedaya::library::scanner::Scanner;
 use hedaya::models::{PlaybackState, Track};
 
 use common::{env_dirs, sample_track, temp_db, write_wav};
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
+}
 
 fn persist_production_state(
     db: &hedaya::database::Database,
@@ -77,6 +83,7 @@ fn scanned_library() -> (tempfile::TempDir, hedaya::database::Database, Vec<Trac
 
 #[test]
 fn failed_seek_keeps_restored_position_and_persists_it() {
+    let _guard = lock();
     let (_dir, db) = temp_db();
     db.with_conn(|conn| tracks::set_state(conn, "last_position_ms", "12000"))
         .unwrap();
@@ -95,6 +102,7 @@ fn failed_seek_keeps_restored_position_and_persists_it() {
 
 #[test]
 fn closing_without_play_preserves_saved_position() {
+    let _guard = lock();
     let (_dir, db) = temp_db();
     let tracks = vec![sample_track(1, "A"), sample_track(2, "B")];
     let (tx, _rx) = async_channel::unbounded();
@@ -115,6 +123,7 @@ fn closing_without_play_preserves_saved_position() {
 
 #[test]
 fn successful_seek_clears_pending_restored_position() {
+    let _guard = lock();
     let pending = PendingRestore::for_track(1, 12_000);
     let decision = decide_seek(pending, Some(1), 800, 4_000, true, true);
     assert_eq!(decision.pending, PendingRestore::none());
@@ -128,6 +137,7 @@ fn successful_seek_clears_pending_restored_position() {
 
 #[test]
 fn restored_track_keeps_its_position_while_it_remains_current() {
+    let _guard = lock();
     let tracks = vec![sample_track(1, "A"), sample_track(2, "B")];
     let (player, pending) = idle_player(tracks, 1);
     let current = player.current_track().map(|track| track.id);
@@ -146,6 +156,7 @@ fn restored_track_keeps_its_position_while_it_remains_current() {
 
 #[test]
 fn changing_current_track_invalidates_the_pending_position() {
+    let _guard = lock();
     let mut queue = Queue::new();
     queue.replace(vec![sample_track(1, "A"), sample_track(2, "B")], Some(1));
     let pending = PendingRestore::for_track(1, 12_000);
@@ -162,6 +173,7 @@ fn changing_current_track_invalidates_the_pending_position() {
 
 #[test]
 fn queue_removal_of_restored_current_item_cannot_transfer_position() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let start = tracks[0].id;
     let next = tracks[1].id;
@@ -183,6 +195,7 @@ fn queue_removal_of_restored_current_item_cannot_transfer_position() {
 
 #[test]
 fn library_removal_of_restored_track_cannot_transfer_position() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let start = tracks[0].clone();
     let next_id = tracks[1].id;
@@ -215,6 +228,7 @@ fn library_removal_of_restored_track_cannot_transfer_position() {
 
 #[test]
 fn clearing_the_queue_cannot_leave_a_stale_position() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let start = tracks[0].id;
     let (tx, _rx) = async_channel::unbounded();
@@ -241,6 +255,7 @@ fn clearing_the_queue_cannot_leave_a_stale_position() {
 
 #[test]
 fn failed_restore_seek_cannot_pass_the_old_position_to_the_next_track() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let start = tracks[0].id;
     let next = tracks[1].id;
@@ -263,6 +278,7 @@ fn failed_restore_seek_cannot_pass_the_old_position_to_the_next_track() {
 
 #[test]
 fn closing_after_a_current_track_change_persists_the_new_state() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let start = tracks[0].id;
     let next = tracks[1].id;
@@ -281,6 +297,7 @@ fn closing_after_a_current_track_change_persists_the_new_state() {
 
 #[test]
 fn gapless_transition_does_not_inherit_another_tracks_pending_position() {
+    let _guard = lock();
     let tracks = vec![
         sample_track(1, "A"),
         sample_track(2, "B"),
@@ -305,6 +322,7 @@ fn gapless_transition_does_not_inherit_another_tracks_pending_position() {
 
 #[test]
 fn previous_uses_restored_position_while_original_track_remains_current() {
+    let _guard = lock();
     let mut queue = Queue::new();
     queue.replace(
         vec![
@@ -348,6 +366,7 @@ fn previous_uses_restored_position_while_original_track_remains_current() {
 
 #[test]
 fn previous_after_restored_position_beyond_three_seconds_restarts_track() {
+    let _guard = lock();
     let mut queue = Queue::new();
     queue.replace(
         vec![
@@ -375,6 +394,7 @@ fn previous_after_restored_position_beyond_three_seconds_restarts_track() {
 
 #[test]
 fn previous_near_the_beginning_moves_to_the_previous_track() {
+    let _guard = lock();
     let mut queue = Queue::new();
     queue.replace(
         vec![
@@ -404,6 +424,7 @@ fn previous_near_the_beginning_moves_to_the_previous_track() {
 
 #[test]
 fn failed_seek_does_not_generate_mpris_seeked_notification() {
+    let _guard = lock();
     let pending = PendingRestore::for_track(1, 7_000);
     let stopped = decide_seek(pending, Some(1), 0, 2_000, false, false);
     let rejected = decide_seek(PendingRestore::none(), Some(1), 2_500, 2_000, true, false);
@@ -416,6 +437,7 @@ fn failed_seek_does_not_generate_mpris_seeked_notification() {
 
 #[test]
 fn saved_restore_is_ignored_when_startup_current_track_differs() {
+    let _guard = lock();
     let pending = pending_from_saved(Some(1), 12_000, Some(2));
     assert_eq!(pending, PendingRestore::none());
     assert_eq!(pending.effective_position_ms(0, Some(2)), 0);
@@ -439,6 +461,7 @@ where
 
 #[test]
 fn clearing_the_queue_during_playback_drops_track_identity() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let start = tracks[0].id;
     let (tx, _rx) = async_channel::unbounded();
@@ -461,6 +484,7 @@ fn clearing_the_queue_during_playback_drops_track_identity() {
 
 #[test]
 fn removing_the_last_queue_item_drops_track_identity() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let only = tracks[0].clone();
     let (tx, _rx) = async_channel::unbounded();
@@ -510,6 +534,7 @@ fn removing_the_last_queue_item_drops_track_identity() {
 
 #[test]
 fn removing_the_stopped_current_item_selects_the_next_track_without_playing() {
+    let _guard = lock();
     let (_root, db, tracks) = scanned_library();
     let first = tracks[0].clone();
     let second = tracks[1].id;
@@ -537,6 +562,7 @@ fn removing_the_stopped_current_item_selects_the_next_track_without_playing() {
 
 #[test]
 fn delayed_track_changed_cannot_apply_the_previous_restore_to_the_gapless_track() {
+    let _guard = lock();
     std::env::set_var("HEDAYA_AUDIO_SINK", "fakesink sync=true");
     let root = tempfile::tempdir().unwrap();
     env_dirs(root.path());

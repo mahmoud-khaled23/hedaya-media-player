@@ -1,8 +1,9 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::gdk;
 use gtk::gio;
@@ -13,8 +14,9 @@ use libadwaita::prelude::*;
 
 use crate::audio::events::{EngineEvent, PlayerCommand};
 use crate::audio::restore_position::{
-    decide_seek, engine_can_seek, mpris_can_seek, pending_from_saved, persisted_position_ms,
-    previous_action, restored_after_previous, PendingRestore, PreviousAction,
+    decide_seek, engine_can_seek, mpris_can_seek, pending_from_saved, previous_action,
+    relative_seek_target, restored_after_previous, PendingRestore, PreviousAction,
+    RELATIVE_SEEK_STEP_MS,
 };
 use crate::audio::PlaybackController;
 use crate::config::{APP_ID, APP_NAME, POSITION_POLL_MS};
@@ -34,14 +36,31 @@ use crate::mpris::{start_mpris, MprisHandle, MprisSnapshot};
 use crate::ui::album_view::AlbumView;
 use crate::ui::artist_view::ArtistView;
 use crate::ui::collection_view::CollectionView;
+use crate::ui::discover_view::DiscoverView;
 use crate::ui::folders_view::{FolderItem, FoldersView};
-use crate::ui::library_view::{clear_selection, track_at_position, tracks_from_store, LibraryView};
-use crate::ui::now_playing::QueueView;
+use crate::ui::library_view::{
+    clear_selection, fill_store, track_at_position, tracks_from_store, LibraryView,
+};
+use crate::ui::now_playing::{NowPlayingView, QueueView};
 use crate::ui::playback_bar::PlaybackBar;
+use crate::ui::playback_highlight::PlaybackHighlight;
 use crate::ui::playlist_view::PlaylistView;
-use crate::ui::search_view::SearchView;
-use crate::ui::shortcuts::{resolve_shortcut, ShortcutAction, ShortcutInput};
-use crate::ui::sidebar::{wrap_sidebar, Sidebar};
+use crate::ui::search_view::{SearchTarget, SearchView};
+use crate::ui::shortcuts::{
+    resolve_shortcut, show_about_dialog, show_shortcuts_window, ShortcutAction, ShortcutInput,
+};
+use crate::ui::sidebar::Sidebar;
+use crate::ui::theme::{self, ThemePreference};
+use crate::ui::widgets;
+
+const SEEK_PREVIEW_TTL: Duration = Duration::from_millis(1_200);
+
+#[derive(Debug, Clone, Copy)]
+struct SeekPreview {
+    track_id: Option<i64>,
+    position_ms: u64,
+    requested_at: Instant,
+}
 
 struct AppState {
     db: Database,
@@ -52,7 +71,13 @@ struct AppState {
     current_playlist: Option<i64>,
     seeking: bool,
     pending_restore: PendingRestore,
+    seek_preview: Option<SeekPreview>,
     search_section: String,
+    return_section: String,
+    theme_preference: ThemePreference,
+    search_pending: Option<glib::SourceId>,
+    suppress_search: bool,
+    syncing_controls: bool,
 }
 
 struct Widgets {
@@ -62,8 +87,11 @@ struct Widgets {
     stack: gtk::Stack,
     sidebar: Sidebar,
     global_search: gtk::SearchEntry,
+    highlight: PlaybackHighlight,
+    discover: DiscoverView,
     library: LibraryView,
     favorites: CollectionView,
+    favorites_page: CollectionView,
     recent: CollectionView,
     added: CollectionView,
     albums: AlbumView,
@@ -73,6 +101,8 @@ struct Widgets {
     folders: FoldersView,
     search: SearchView,
     bar: PlaybackBar,
+    now_playing: NowPlayingView,
+    menu_button: gtk::MenuButton,
     scan_label: gtk::Label,
     scan_progress: gtk::ProgressBar,
     cancel_scan: gtk::Button,
@@ -86,7 +116,7 @@ pub fn run_application() -> anyhow::Result<()> {
 
     app.connect_startup(|_| {
         adw::init().ok();
-        load_css();
+        theme::install_css();
     });
 
     app.connect_activate(|app| {
@@ -105,26 +135,6 @@ pub fn run_application() -> anyhow::Result<()> {
         anyhow::bail!("application exited with status {status:?}");
     }
     Ok(())
-}
-
-fn load_css() {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(
-        "
-        .playback-bar { padding: 8px 12px; }
-        .artwork { border-radius: 8px; }
-        .album-card { padding: 4px; }
-        .track-row { min-height: 48px; }
-        .navigation-sidebar row { min-height: 36px; }
-        ",
-    );
-    if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
 }
 
 fn build_window(app: &adw::Application) -> anyhow::Result<()> {
@@ -151,13 +161,21 @@ fn build_window(app: &adw::Application) -> anyhow::Result<()> {
         current_playlist: None,
         seeking: false,
         pending_restore: PendingRestore::none(),
+        seek_preview: None,
         search_section: "library".into(),
+        return_section: "library".into(),
+        theme_preference: ThemePreference::System,
+        search_pending: None,
+        suppress_search: false,
+        syncing_controls: false,
     }));
 
     restore_settings(&state);
 
     let widgets = Rc::new(build_widgets(app));
     connect_ui(&widgets, &state, cmd_tx);
+    let preference = state.borrow().theme_preference;
+    apply_theme_preference(&widgets, preference);
     refresh_all(&widgets, &state);
     restore_window(&widgets, &state);
     maybe_first_run(&widgets, &state);
@@ -214,7 +232,8 @@ fn build_widgets(app: &adw::Application) -> Widgets {
     window.set_icon_name(Some(APP_ID));
 
     let sidebar = Sidebar::new();
-    let library = LibraryView::new();
+    let highlight = PlaybackHighlight::new();
+    let library = LibraryView::new(&highlight);
     let favorites = CollectionView::new(
         "starred-symbolic",
         "No favorites",
@@ -223,6 +242,22 @@ fn build_widgets(app: &adw::Application) -> Widgets {
         "Add Favorites to Queue",
         "Clear Selection",
         false,
+        &highlight,
+    );
+    let favorites_page = CollectionView::new(
+        "starred-symbolic",
+        "No favorites yet",
+        "Tap the star on any track, in Now Playing, or in the playback bar to collect it here. Hedaya remembers your favorites across restarts.",
+        "Play All Favorites",
+        "Add All to Queue",
+        "Clear Selection",
+        false,
+        &highlight,
+    );
+    favorites_page.widget.add_css_class("hd-favorites-page");
+    favorites_page.add_heading(
+        "Favorites",
+        "The tracks you love, collected in one place and ready whenever you are.",
     );
     let recent = CollectionView::new(
         "document-open-recent-symbolic",
@@ -232,6 +267,7 @@ fn build_widgets(app: &adw::Application) -> Widgets {
         "Add Recent to Queue",
         "Clear History",
         true,
+        &highlight,
     );
     let added = CollectionView::new(
         "list-add-symbolic",
@@ -241,60 +277,90 @@ fn build_widgets(app: &adw::Application) -> Widgets {
         "Add to Queue",
         "Clear Selection",
         true,
+        &highlight,
     );
-    let albums = AlbumView::new();
-    let artists = ArtistView::new();
-    let playlists = PlaylistView::new();
-    let queue = QueueView::new();
+    let discover = DiscoverView::new(
+        library.clone(),
+        favorites.clone(),
+        recent.clone(),
+        added.clone(),
+    );
+    let albums = AlbumView::new(&highlight);
+    let artists = ArtistView::new(&highlight);
+    let playlists = PlaylistView::new(&highlight);
+    let queue = QueueView::new(&highlight);
     let folders = FoldersView::new();
-    let search = SearchView::new();
+    let search = SearchView::new(&highlight);
     let bar = PlaybackBar::new();
+    let now_playing = NowPlayingView::new();
 
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
     stack.set_vexpand(true);
-    stack.add_named(&library.widget, Some("library"));
-    stack.add_named(&favorites.widget, Some("favorites"));
-    stack.add_named(&recent.widget, Some("recent"));
-    stack.add_named(&added.widget, Some("added"));
+    stack.add_named(&discover.widget, Some("library"));
     stack.add_named(&albums.widget, Some("albums"));
     stack.add_named(&artists.widget, Some("artists"));
     stack.add_named(&playlists.widget, Some("playlists"));
+    stack.add_named(&favorites_page.widget, Some("favorites"));
     stack.add_named(&queue.widget, Some("queue"));
     stack.add_named(&folders.widget, Some("folders"));
     stack.add_named(&search.widget, Some("search"));
+    stack.add_named(&now_playing.widget, Some("now-playing"));
     stack.set_visible_child_name("library");
 
     let add_folder = gtk::Button::from_icon_name("folder-new-symbolic");
     add_folder.set_tooltip_text(Some("Add music folder"));
     add_folder.set_widget_name("add-folder");
+    widgets::set_accessible(&add_folder, "Add music folder", None);
     let rescan = gtk::Button::from_icon_name("view-refresh-symbolic");
     rescan.set_tooltip_text(Some("Rescan library"));
     rescan.set_widget_name("rescan");
+    widgets::set_accessible(&rescan, "Rescan library", None);
     let toggle_sidebar = gtk::Button::from_icon_name("sidebar-show-symbolic");
     toggle_sidebar.set_tooltip_text(Some("Toggle sidebar"));
     toggle_sidebar.set_widget_name("toggle-sidebar");
+    widgets::set_accessible(&toggle_sidebar, "Toggle sidebar", None);
 
     let global_search = gtk::SearchEntry::new();
     global_search.set_placeholder_text(Some("Search music"));
+    global_search.add_css_class("hd-search");
     global_search.set_tooltip_text(Some(
         "Search tracks, albums, artists, and playlists (Ctrl+F)",
     ));
-    global_search.set_hexpand(true);
+    global_search.set_hexpand(false);
+    global_search.set_halign(gtk::Align::Center);
     global_search.set_widget_name("global-search");
-    global_search.set_width_chars(28);
+    set_search_width(&global_search, 24);
+    widgets::set_accessible(
+        &global_search,
+        "Search music",
+        Some("Search tracks, albums, artists, and playlists"),
+    );
 
     let menu = gio::Menu::new();
-    menu.append(Some("Focus Search"), Some("win.focus-search"));
-    menu.append(Some("New Playlist"), Some("win.new-playlist"));
-    menu.append(Some("Play/Pause (Space)"), Some("win.play-pause"));
-    menu.append(Some("Quit"), Some("win.quit"));
+    let primary_section = gio::Menu::new();
+    primary_section.append(Some("Focus Search"), Some("win.focus-search"));
+    primary_section.append(Some("New Playlist"), Some("win.new-playlist"));
+    primary_section.append(Some("Play/Pause (Space)"), Some("win.play-pause"));
+    menu.append_section(None, &primary_section);
+    let help_section = gio::Menu::new();
+    help_section.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+    help_section.append(Some("About Hedaya"), Some("win.about"));
+    menu.append_section(None, &help_section);
+    let quit_section = gio::Menu::new();
+    quit_section.append(Some("Quit"), Some("win.quit"));
+    menu.append_section(None, &quit_section);
+
     let menu_button = gtk::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
     menu_button.set_tooltip_text(Some("Main menu"));
+    menu_button.set_has_frame(false);
+    menu_button.add_css_class("hd-menu-button");
     menu_button.set_menu_model(Some(&menu));
+    widgets::set_accessible(&menu_button, "Main menu", None);
 
     let header = adw::HeaderBar::new();
+    header.add_css_class("hd-header");
     header.pack_start(&toggle_sidebar);
     header.set_title_widget(Some(&global_search));
     header.pack_end(&menu_button);
@@ -307,13 +373,17 @@ fn build_widgets(app: &adw::Application) -> Widgets {
     scan_label.set_hexpand(true);
     scan_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let scan_progress = gtk::ProgressBar::new();
+    scan_progress.add_css_class("hd-scan-progress");
     scan_progress.set_hexpand(true);
     let cancel_scan = gtk::Button::with_label("Cancel");
+    cancel_scan.add_css_class("hd-button");
     cancel_scan.set_tooltip_text(Some("Cancel the current scan"));
-    let scan_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let scan_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    scan_box.add_css_class("hd-scan-box");
     scan_box.set_margin_start(12);
     scan_box.set_margin_end(12);
-    scan_box.set_margin_top(6);
+    scan_box.set_margin_top(8);
+    scan_box.set_margin_bottom(4);
     scan_box.append(&scan_progress);
     scan_box.append(&scan_label);
     scan_box.append(&cancel_scan);
@@ -321,24 +391,95 @@ fn build_widgets(app: &adw::Application) -> Widgets {
     scan_box.set_widget_name("scan-box");
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.add_css_class("hd-content");
+    content.set_vexpand(true);
     content.append(&scan_box);
     content.append(&stack);
+    content.append(&bar.widget);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&content));
-    toolbar.add_bottom_bar(&bar.widget);
 
     let split = adw::OverlaySplitView::new();
-    split.set_sidebar(Some(&wrap_sidebar(&sidebar)));
+    split.set_sidebar(Some(&sidebar.widget));
     split.set_content(Some(&toolbar));
-    split.set_min_sidebar_width(210.0);
-    split.set_max_sidebar_width(280.0);
+    split.set_sidebar_width_unit(adw::LengthUnit::Px);
+    split.set_min_sidebar_width(68.0);
+    split.set_max_sidebar_width(68.0);
     split.set_collapsed(false);
+    split.set_show_sidebar(true);
 
     let toast = adw::ToastOverlay::new();
     toast.set_child(Some(&split));
     window.set_content(Some(&toast));
+
+    let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        820.0,
+        adw::LengthUnit::Sp,
+    ));
+    {
+        let window_c = window.clone();
+        let split_c = split.clone();
+        let discover_c = discover.clone();
+        let bar_c = bar.clone();
+        let now_playing_c = now_playing.clone();
+        let search_c = global_search.clone();
+        breakpoint.connect_apply(move |_| {
+            window_c.add_css_class("hd-narrow");
+            split_c.set_collapsed(true);
+            split_c.set_show_sidebar(false);
+            discover_c.set_narrow(true);
+            bar_c.set_narrow(true);
+            now_playing_c.set_narrow(true);
+            set_search_width(&search_c, 20);
+        });
+    }
+    {
+        let window_c = window.clone();
+        let split_c = split.clone();
+        let discover_c = discover.clone();
+        let bar_c = bar.clone();
+        let now_playing_c = now_playing.clone();
+        let search_c = global_search.clone();
+        breakpoint.connect_unapply(move |_| {
+            window_c.remove_css_class("hd-narrow");
+            split_c.set_collapsed(false);
+            split_c.set_show_sidebar(true);
+            discover_c.set_narrow(false);
+            bar_c.set_narrow(false);
+            now_playing_c.set_narrow(false);
+            let chars = if window_c.width() >= 1400 { 28 } else { 24 };
+            set_search_width(&search_c, chars);
+        });
+    }
+    window.add_breakpoint(breakpoint);
+
+    let wide_breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MinWidth,
+        1400.0,
+        adw::LengthUnit::Sp,
+    ));
+    {
+        let search_c = global_search.clone();
+        wide_breakpoint.connect_apply(move |_| {
+            set_search_width(&search_c, 28);
+        });
+    }
+    {
+        let window_c = window.clone();
+        let search_c = global_search.clone();
+        wide_breakpoint.connect_unapply(move |_| {
+            let chars = if window_c.has_css_class("hd-narrow") {
+                20
+            } else {
+                24
+            };
+            set_search_width(&search_c, chars);
+        });
+    }
+    window.add_breakpoint(wide_breakpoint);
 
     install_window_actions(&window);
 
@@ -349,8 +490,11 @@ fn build_widgets(app: &adw::Application) -> Widgets {
         stack,
         sidebar,
         global_search,
+        highlight,
+        discover,
         library,
         favorites,
+        favorites_page,
         recent,
         added,
         albums,
@@ -360,6 +504,8 @@ fn build_widgets(app: &adw::Application) -> Widgets {
         folders,
         search,
         bar,
+        now_playing,
+        menu_button,
         scan_label,
         scan_progress,
         cancel_scan,
@@ -372,6 +518,8 @@ fn install_window_actions(window: &adw::ApplicationWindow) {
         ("new-playlist", "New Playlist"),
         ("play-pause", "Play/Pause"),
         ("quit", "Quit"),
+        ("shortcuts", "Keyboard Shortcuts"),
+        ("about", "About Hedaya"),
     ];
     for (name, _) in actions {
         let action = gio::SimpleAction::new(name, None);
@@ -389,26 +537,70 @@ fn connect_ui(
     state: &Rc<RefCell<AppState>>,
     cmd_tx: async_channel::Sender<PlayerCommand>,
 ) {
-    let widgets_clone = widgets.clone();
-    let state_clone = state.clone();
-    widgets.sidebar.list.connect_row_selected(move |_, row| {
-        if let Some(row) = row {
-            let id = row.widget_name();
-            if widgets_clone.global_search.text().is_empty() {
-                widgets_clone.stack.set_visible_child_name(&id);
+    // Sidebar navigation. Selecting a row navigates; activating the already
+    // selected row also navigates, which matters while Search, Queue, or Now
+    // Playing is showing over the last selected dock destination.
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.sidebar.list.connect_row_selected(move |_, row| {
+            if widgets_c.sidebar.syncing() {
+                return;
             }
-            if id == "albums" {
-                widgets_clone.albums.show_browse();
+            if let Some(row) = row {
+                navigate_sidebar(&widgets_c, &state_c, &row.widget_name());
             }
-            if id == "artists" {
-                widgets_clone.artists.show_browse();
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.sidebar.list.connect_row_activated(move |_, row| {
+            if widgets_c.sidebar.syncing() {
+                return;
             }
-            if id == "playlists" {
-                widgets_clone.playlists.show_browse();
+            navigate_sidebar(&widgets_c, &state_c, &row.widget_name());
+        });
+    }
+
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.sidebar.theme_button.connect_clicked(move |_| {
+            let next = state_c.borrow().theme_preference.cycle();
+            if let Err(err) = db_call(&state_c, |conn| theme::save_preference(conn, next)) {
+                show_error(&widgets_c, &err.to_string());
+                return;
             }
-            refresh_section(&widgets_clone, &state_clone, &id);
-        }
-    });
+            state_c.borrow_mut().theme_preference = next;
+            apply_theme_preference(&widgets_c, next);
+        });
+    }
+    {
+        let window_c = widgets.window.clone();
+        let menu_button_c = widgets.menu_button.clone();
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            theme::sync_root_class(&window_c);
+            tag_menu_popover(&window_c, &menu_button_c);
+        });
+    }
+    {
+        let window_c = widgets.window.clone();
+        widgets.menu_button.connect_popover_notify(move |button| {
+            if let Some(popover) = button.popover() {
+                theme::tag_surface(&popover);
+            }
+            let _ = &window_c;
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.sidebar.queue_button.connect_clicked(move |_| {
+            show_queue(&widgets_c, &state_c);
+            close_sidebar_if_narrow(&widgets_c);
+        });
+    }
 
     if let Some(btn) = find_named_button(&widgets.window.clone().upcast(), "toggle-sidebar") {
         let split = widgets.split.clone();
@@ -448,6 +640,23 @@ fn connect_ui(
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
+        widgets.search.set_on_open(move |target| {
+            open_search_target(&widgets_c, &state_c, target);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.search.clear_button.connect_clicked(move |_| {
+            clear_global_search(&widgets_c, &state_c);
+        });
+    }
+
+    connect_discover(widgets, state);
+
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
         widgets.library.sort.connect_selected_notify(move |_| {
             refresh_library(&widgets_c, &state_c);
         });
@@ -464,6 +673,12 @@ fn connect_ui(
         state,
         &widgets.favorites.list,
         TrackListKind::Favorites,
+    );
+    connect_track_list(
+        widgets,
+        state,
+        &widgets.favorites_page.list,
+        TrackListKind::FavoritesPage,
     );
     connect_track_list(widgets, state, &widgets.recent.list, TrackListKind::Recent);
     connect_track_list(widgets, state, &widgets.added.list, TrackListKind::Added);
@@ -500,6 +715,7 @@ fn connect_ui(
     connect_queue(widgets, state);
     connect_folders(widgets, state);
     connect_playback_bar(widgets, state);
+    connect_now_playing(widgets, state);
     connect_window_actions(widgets, state);
     connect_dnd(widgets, state);
     connect_shortcuts(widgets, state);
@@ -508,12 +724,235 @@ fn connect_ui(
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.window.connect_close_request(move |window| {
+            cancel_search_timer(&state_c);
             persist_state(window, &widgets_c, &state_c);
             glib::Propagation::Proceed
         });
     }
 
     let _ = cmd_tx;
+}
+
+fn apply_theme_preference(widgets: &Widgets, preference: ThemePreference) {
+    theme::apply_preference(&widgets.window, preference);
+    widgets.sidebar.set_theme(preference);
+    tag_menu_popover(&widgets.window, &widgets.menu_button);
+}
+
+fn tag_menu_popover(window: &adw::ApplicationWindow, menu_button: &gtk::MenuButton) {
+    let _ = window;
+    if let Some(popover) = menu_button.popover() {
+        theme::tag_surface(&popover);
+    }
+}
+
+fn set_search_width(entry: &gtk::SearchEntry, chars: i32) {
+    entry.set_width_chars(chars);
+    entry.set_max_width_chars(chars);
+}
+
+fn normalize_section(section: &str) -> &str {
+    match section {
+        "favorites" | "recent" | "added" => section,
+        "albums" | "artists" | "playlists" | "folders" => section,
+        "library" | "discover" => "library",
+        _ => "library",
+    }
+}
+
+fn current_logical_section(widgets: &Widgets, state: &Rc<RefCell<AppState>>) -> String {
+    match widgets.stack.visible_child_name().as_deref() {
+        Some("library") => normalize_section(&widgets.discover.active_tab()).to_string(),
+        Some("albums") => "albums".into(),
+        Some("artists") => "artists".into(),
+        Some("playlists") => "playlists".into(),
+        Some("favorites") => "favorites".into(),
+        Some("folders") => "folders".into(),
+        Some("search") | Some("queue") | Some("now-playing") => {
+            let stored = state.borrow().search_section.clone();
+            normalize_section(&stored).to_string()
+        }
+        _ => "library".into(),
+    }
+}
+
+fn navigate_sidebar(widgets: &Widgets, state: &Rc<RefCell<AppState>>, id: &str) {
+    if id == "search" {
+        show_search_destination(widgets, state, true);
+    } else {
+        show_section(widgets, state, id);
+    }
+    close_sidebar_if_narrow(widgets);
+}
+
+fn close_sidebar_if_narrow(widgets: &Widgets) {
+    if !widgets.window.has_css_class("hd-narrow") {
+        return;
+    }
+    let split = widgets.split.clone();
+    let window = widgets.window.clone();
+    split.set_show_sidebar(false);
+    // Defer one idle turn so row activation/focus settling cannot immediately
+    // re-reveal the overlay sidebar in the collapsed layout.
+    glib::timeout_add_local_once(std::time::Duration::from_millis(0), move || {
+        gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        split.set_show_sidebar(false);
+    });
+}
+
+fn show_section(widgets: &Widgets, state: &Rc<RefCell<AppState>>, section: &str) {
+    let section = normalize_section(section).to_string();
+    match section.as_str() {
+        "library" | "recent" | "added" => {
+            widgets.stack.set_visible_child_name("library");
+            widgets.discover.show_tab(&section);
+            widgets.sidebar.select("library");
+            state.borrow_mut().search_section = section.clone();
+            refresh_section(widgets, state, &section);
+        }
+        "favorites" => {
+            widgets.stack.set_visible_child_name("favorites");
+            widgets.sidebar.select("favorites");
+            state.borrow_mut().search_section = "favorites".into();
+            refresh_favorites(widgets, state);
+        }
+        "albums" | "artists" | "playlists" | "folders" => {
+            widgets.stack.set_visible_child_name(&section);
+            if section == "albums" {
+                widgets.albums.show_browse();
+            } else if section == "artists" {
+                widgets.artists.show_browse();
+            } else if section == "playlists" {
+                widgets.playlists.show_browse();
+            }
+            widgets.sidebar.select(&section);
+            state.borrow_mut().search_section = section.clone();
+            refresh_section(widgets, state, &section);
+        }
+        _ => {}
+    }
+}
+
+fn show_queue(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    widgets.stack.set_visible_child_name("queue");
+    widgets.sidebar.select("queue");
+    refresh_queue(widgets, state);
+}
+
+fn show_now_playing(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
+    let current = widgets
+        .stack
+        .visible_child_name()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| "library".into());
+    if current != "now-playing" {
+        state.borrow_mut().return_section = current;
+    }
+    widgets.stack.set_visible_child_name("now-playing");
+    sync_playback_ui(widgets, state);
+}
+
+fn leave_now_playing(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    let target = state.borrow().return_section.clone();
+    match target.as_str() {
+        "search" => {
+            widgets.stack.set_visible_child_name("search");
+            widgets.sidebar.select("search");
+            if widgets.global_search.text().trim().is_empty() {
+                widgets.search.reset();
+            } else {
+                run_global_search(widgets, state);
+            }
+        }
+        "queue" => show_queue(widgets, state),
+        "library" => {
+            widgets.stack.set_visible_child_name("library");
+            widgets.sidebar.select("library");
+            let tab = widgets.discover.active_tab();
+            refresh_section(widgets, state, &tab);
+        }
+        "favorites" => show_section(widgets, state, "favorites"),
+        "albums" | "artists" | "playlists" | "folders" => {
+            widgets.stack.set_visible_child_name(&target);
+            widgets.sidebar.select(&target);
+            refresh_section(widgets, state, &target);
+        }
+        _ => {
+            let logical = {
+                let stored = state.borrow().search_section.clone();
+                normalize_section(&stored).to_string()
+            };
+            if widgets.stack.visible_child_name().as_deref() == Some("search") {
+                widgets.stack.set_visible_child_name("search");
+                widgets.sidebar.select("search");
+            } else {
+                show_section(widgets, state, &logical);
+            }
+        }
+    }
+}
+
+fn show_search_destination(widgets: &Widgets, state: &Rc<RefCell<AppState>>, focus: bool) {
+    let current = widgets
+        .stack
+        .visible_child_name()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| "library".into());
+    if current != "search" {
+        let logical = current_logical_section(widgets, state);
+        state.borrow_mut().search_section = logical;
+    }
+    if widgets.global_search.text().trim().is_empty() {
+        widgets.search.reset();
+    }
+    widgets.stack.set_visible_child_name("search");
+    widgets.sidebar.select("search");
+    if focus {
+        let _ = widgets.global_search.grab_focus();
+    }
+}
+
+fn connect_discover(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.discover.hero_play.connect_clicked(move |_| {
+            let Some(album) = widgets_c.discover.featured_album() else {
+                return;
+            };
+            match db_call(&state_c, |conn| {
+                tracks::album_tracks(conn, &album.name, &album.artist)
+            }) {
+                Ok(tracks) => play_tracks_now(&widgets_c, &state_c, tracks, None),
+                Err(err) => show_error(&widgets_c, &err.to_string()),
+            }
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.discover.hero_open.connect_clicked(move |_| {
+            if let Some(album) = widgets_c.discover.featured_album() {
+                open_album(&widgets_c, &state_c, &album);
+            }
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets
+            .discover
+            .stack
+            .connect_visible_child_name_notify(move |stack| {
+                if widgets_c.stack.visible_child_name().as_deref() != Some("library") {
+                    return;
+                }
+                if let Some(tab) = stack.visible_child_name() {
+                    let normalized = normalize_section(tab.as_str()).to_string();
+                    state_c.borrow_mut().search_section = normalized;
+                }
+            });
+    }
 }
 
 fn connect_library_buttons(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
@@ -573,6 +1012,31 @@ fn connect_collection_buttons(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState
         let widgets_c = widgets.clone();
         widgets.favorites.extra_btn.connect_clicked(move |_| {
             clear_selection(&widgets_c.favorites.list);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.favorites_page.play_btn.connect_clicked(move |_| {
+            let tracks = tracks_from_store(&widgets_c.favorites_page.store);
+            play_tracks_now(&widgets_c, &state_c, tracks, None);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.favorites_page.queue_btn.connect_clicked(move |_| {
+            enqueue_tracks(
+                &widgets_c,
+                &state_c,
+                tracks_from_store(&widgets_c.favorites_page.store),
+            );
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        widgets.favorites_page.extra_btn.connect_clicked(move |_| {
+            clear_selection(&widgets_c.favorites_page.list);
         });
     }
     {
@@ -732,21 +1196,6 @@ fn connect_browse_views(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         });
     }
     attach_artist_menu(widgets, state);
-
-    {
-        let widgets_c = widgets.clone();
-        let state_c = state.clone();
-        widgets.search.match_list.connect_activate(move |_, _| {
-            open_search_match(&widgets_c, &state_c);
-        });
-    }
-    {
-        let widgets_c = widgets.clone();
-        let state_c = state.clone();
-        widgets.search.clear_button.connect_clicked(move |_| {
-            clear_global_search(&widgets_c, &state_c);
-        });
-    }
 }
 
 fn connect_playlists(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
@@ -895,9 +1344,15 @@ fn connect_queue(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.queue.shuffle.connect_clicked(move |_| {
-            let enabled = state_c.borrow_mut().playback.toggle_shuffle();
-            widgets_c.bar.shuffle.set_active(enabled);
-            refresh_queue(&widgets_c, &state_c);
+            let enabled = !state_c.borrow().playback.queue.shuffle_enabled();
+            set_shuffle_and_sync(&widgets_c, &state_c, enabled);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.queue.now_playing_button.connect_clicked(move |_| {
+            show_now_playing(&widgets_c, &state_c);
         });
     }
 }
@@ -993,65 +1448,285 @@ fn connect_playback_bar(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
+        widgets.bar.track_button.connect_clicked(move |_| {
+            show_now_playing(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.bar.favorite.connect_clicked(move |_| {
+            toggle_current_favorite(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
         widgets.bar.play.connect_clicked(move |_| {
-            if let Err(err) = state_c.borrow_mut().playback.play_pause() {
-                show_error(&widgets_c, &err.to_string());
-            }
-            apply_restored_position(&state_c);
-            sync_playback_ui(&widgets_c, &state_c);
+            toggle_play_pause(&widgets_c, &state_c);
         });
     }
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.bar.next.connect_clicked(move |_| {
-            let _ = state_c.borrow_mut().playback.next_track();
-            reconcile_pending_restore(&state_c);
-            sync_playback_ui(&widgets_c, &state_c);
+            skip_next(&widgets_c, &state_c);
         });
     }
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.bar.prev.connect_clicked(move |_| {
-            handle_previous(&state_c);
-            sync_playback_ui(&widgets_c, &state_c);
+            skip_previous(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.bar.rewind.connect_clicked(move |_| {
+            seek_relative(&widgets_c, &state_c, -RELATIVE_SEEK_STEP_MS);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.bar.forward.connect_clicked(move |_| {
+            seek_relative(&widgets_c, &state_c, RELATIVE_SEEK_STEP_MS);
         });
     }
     {
         let state_c = state.clone();
         let widgets_c = widgets.clone();
         widgets.bar.seek.connect_change_value(move |_, _, value| {
-            state_c.borrow_mut().seeking = true;
-            let position = value.max(0.0) as u64;
-            request_seek(&state_c, position);
-            state_c.borrow_mut().seeking = false;
-            sync_playback_ui(&widgets_c, &state_c);
+            if state_c.borrow().syncing_controls {
+                return glib::Propagation::Proceed;
+            }
+            seek_to(&widgets_c, &state_c, value);
             glib::Propagation::Proceed
         });
     }
     {
         let state_c = state.clone();
+        let widgets_c = widgets.clone();
         widgets.bar.volume.connect_value_changed(move |scale| {
-            state_c.borrow_mut().playback.set_volume(scale.value());
+            if state_c.borrow().syncing_controls {
+                return;
+            }
+            set_volume_and_sync(&widgets_c, &state_c, scale.value());
         });
     }
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.bar.shuffle.connect_toggled(move |btn| {
-            state_c.borrow_mut().playback.set_shuffle(btn.is_active());
-            refresh_queue(&widgets_c, &state_c);
+            if state_c.borrow().syncing_controls {
+                return;
+            }
+            set_shuffle_and_sync(&widgets_c, &state_c, btn.is_active());
         });
     }
     {
         let widgets_c = widgets.clone();
         let state_c = state.clone();
         widgets.bar.repeat.connect_clicked(move |_| {
-            let mode = state_c.borrow_mut().playback.cycle_repeat();
-            widgets_c.bar.set_repeat(mode);
+            cycle_repeat(&widgets_c, &state_c);
         });
     }
+}
+
+fn connect_now_playing(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.back.connect_clicked(move |_| {
+            leave_now_playing(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.queue_button.connect_clicked(move |_| {
+            show_queue(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.favorite.connect_clicked(move |_| {
+            toggle_current_favorite(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.shuffle.connect_toggled(move |btn| {
+            if state_c.borrow().syncing_controls {
+                return;
+            }
+            set_shuffle_and_sync(&widgets_c, &state_c, btn.is_active());
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.repeat.connect_clicked(move |_| {
+            cycle_repeat(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.prev.connect_clicked(move |_| {
+            skip_previous(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.rewind.connect_clicked(move |_| {
+            seek_relative(&widgets_c, &state_c, -RELATIVE_SEEK_STEP_MS);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.forward.connect_clicked(move |_| {
+            seek_relative(&widgets_c, &state_c, RELATIVE_SEEK_STEP_MS);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.play.connect_clicked(move |_| {
+            toggle_play_pause(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets.now_playing.next.connect_clicked(move |_| {
+            skip_next(&widgets_c, &state_c);
+        });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets
+            .now_playing
+            .seek
+            .connect_change_value(move |_, _, value| {
+                if state_c.borrow().syncing_controls {
+                    return glib::Propagation::Proceed;
+                }
+                seek_to(&widgets_c, &state_c, value);
+                glib::Propagation::Proceed
+            });
+    }
+    {
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
+        widgets
+            .now_playing
+            .volume
+            .connect_value_changed(move |scale| {
+                if state_c.borrow().syncing_controls {
+                    return;
+                }
+                set_volume_and_sync(&widgets_c, &state_c, scale.value());
+            });
+    }
+}
+
+fn toggle_play_pause(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    if let Err(err) = state.borrow_mut().playback.play_pause() {
+        show_error(widgets, &err.to_string());
+    }
+    apply_restored_position(state);
+    sync_playback_ui(widgets, state);
+}
+
+fn skip_next(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    let _ = state.borrow_mut().playback.next_track();
+    reconcile_pending_restore(state);
+    sync_playback_ui(widgets, state);
+}
+
+fn skip_previous(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    handle_previous(state);
+    sync_playback_ui(widgets, state);
+}
+
+fn seek_to(widgets: &Widgets, state: &Rc<RefCell<AppState>>, value: f64) {
+    let was_seeking = {
+        let mut st = state.borrow_mut();
+        let previous = st.seeking;
+        st.seeking = true;
+        previous
+    };
+    let position = value.max(0.0) as u64;
+    request_seek(state, position);
+    state.borrow_mut().seeking = was_seeking;
+    sync_playback_ui(widgets, state);
+}
+
+fn seek_relative(widgets: &Widgets, state: &Rc<RefCell<AppState>>, delta_ms: i64) {
+    let (position_ms, duration_ms) = {
+        let st = state.borrow();
+        displayed_progress(&st)
+    };
+    let Some(target_ms) = relative_seek_target(position_ms, delta_ms, duration_ms) else {
+        if state.borrow().playback.current_track().is_some() {
+            widgets
+                .toast
+                .add_toast(adw::Toast::new("Seeking is unavailable for this stream"));
+        }
+        return;
+    };
+    let was_seeking = {
+        let mut st = state.borrow_mut();
+        let previous = st.seeking;
+        st.seeking = true;
+        previous
+    };
+    let accepted = request_seek(state, target_ms);
+    state.borrow_mut().seeking = was_seeking;
+    if !accepted && state.borrow().playback.current_track().is_some() {
+        widgets
+            .toast
+            .add_toast(adw::Toast::new("Seeking is unavailable for this stream"));
+    }
+    sync_playback_ui(widgets, state);
+}
+
+fn set_volume_and_sync(widgets: &Widgets, state: &Rc<RefCell<AppState>>, value: f64) {
+    let volume = value.clamp(0.0, 1.0);
+    state.borrow_mut().playback.set_volume(volume);
+    state.borrow_mut().syncing_controls = true;
+    widgets.bar.set_volume(volume);
+    widgets.now_playing.set_volume(volume);
+    state.borrow_mut().syncing_controls = false;
+    push_mpris(state);
+}
+
+fn set_shuffle_and_sync(widgets: &Widgets, state: &Rc<RefCell<AppState>>, enabled: bool) {
+    state.borrow_mut().playback.set_shuffle(enabled);
+    refresh_queue(widgets, state);
+    sync_playback_ui(widgets, state);
+}
+
+fn cycle_repeat(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    let _ = state.borrow_mut().playback.cycle_repeat();
+    sync_playback_ui(widgets, state);
+}
+
+fn toggle_current_favorite(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    let Some(track) = state.borrow().playback.current_track() else {
+        widgets.toast.add_toast(adw::Toast::new("Nothing playing"));
+        return;
+    };
+    let favorite =
+        db_call(state, |conn| favorites::is_favorite(conn, track.id)).unwrap_or(track.favorite);
+    set_favorite_tracks(widgets, state, vec![track], !favorite);
 }
 
 fn connect_window_actions(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
@@ -1060,9 +1735,10 @@ fn connect_window_actions(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) 
         .lookup_action("focus-search")
         .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
     {
-        let search = widgets.global_search.clone();
+        let widgets_c = widgets.clone();
+        let state_c = state.clone();
         action.connect_activate(move |_, _| {
-            let _ = search.grab_focus();
+            show_search_destination(&widgets_c, &state_c, true);
         });
     }
     if let Some(action) = widgets
@@ -1087,9 +1763,27 @@ fn connect_window_actions(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) 
             if text_input_focused(&widgets_c.window) {
                 return;
             }
-            let _ = state_c.borrow_mut().playback.play_pause();
-            apply_restored_position(&state_c);
-            sync_playback_ui(&widgets_c, &state_c);
+            toggle_play_pause(&widgets_c, &state_c);
+        });
+    }
+    if let Some(action) = widgets
+        .window
+        .lookup_action("shortcuts")
+        .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+    {
+        let window = widgets.window.clone();
+        action.connect_activate(move |_, _| {
+            show_shortcuts_window(&window);
+        });
+    }
+    if let Some(action) = widgets
+        .window
+        .lookup_action("about")
+        .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+    {
+        let window = widgets.window.clone();
+        action.connect_activate(move |_, _| {
+            show_about_dialog(&window);
         });
     }
     if let Some(action) = widgets
@@ -1122,24 +1816,19 @@ fn connect_shortcuts(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
             return glib::Propagation::Proceed;
         };
         match action {
-            ShortcutAction::PlayPause => {
-                let _ = state_c.borrow_mut().playback.play_pause();
-                apply_restored_position(&state_c);
-                sync_playback_ui(&widgets_c, &state_c);
-            }
+            ShortcutAction::PlayPause => toggle_play_pause(&widgets_c, &state_c),
             // Ctrl+F, Ctrl+N, and Ctrl+Q are window actions so the menu accelerators
             // stay in sync and the key is handled once.
             ShortcutAction::FocusSearch | ShortcutAction::NewPlaylist | ShortcutAction::Quit => {
                 return glib::Propagation::Proceed;
             }
-            ShortcutAction::Next => {
-                let _ = state_c.borrow_mut().playback.next_track();
-                reconcile_pending_restore(&state_c);
-                sync_playback_ui(&widgets_c, &state_c);
+            ShortcutAction::Next => skip_next(&widgets_c, &state_c),
+            ShortcutAction::Previous => skip_previous(&widgets_c, &state_c),
+            ShortcutAction::SeekBackward => {
+                seek_relative(&widgets_c, &state_c, -RELATIVE_SEEK_STEP_MS)
             }
-            ShortcutAction::Previous => {
-                handle_previous(&state_c);
-                sync_playback_ui(&widgets_c, &state_c);
+            ShortcutAction::SeekForward => {
+                seek_relative(&widgets_c, &state_c, RELATIVE_SEEK_STEP_MS)
             }
             ShortcutAction::VolumeUp => adjust_volume(&widgets_c, &state_c, 0.05),
             ShortcutAction::VolumeDown => adjust_volume(&widgets_c, &state_c, -0.05),
@@ -1151,28 +1840,42 @@ fn connect_shortcuts(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
 }
 
 fn connect_global_search(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
-    let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
     let widgets_c = widgets.clone();
     let state_c = state.clone();
     widgets.global_search.connect_search_changed(move |entry| {
-        if let Some(id) = pending.borrow_mut().take() {
-            id.remove();
+        if state_c.borrow().suppress_search {
+            return;
         }
+        cancel_search_timer(&state_c);
         let query = entry.text().to_string();
         if query.trim().is_empty() {
             clear_global_search(&widgets_c, &state_c);
             return;
         }
         let widgets_c = widgets_c.clone();
-        let state_c = state_c.clone();
-        let pending_c = pending.clone();
+        let state_timer = state_c.clone();
         let id = glib::timeout_add_local(Duration::from_millis(220), move || {
-            *pending_c.borrow_mut() = None;
-            run_global_search(&widgets_c, &state_c);
+            state_timer.borrow_mut().search_pending = None;
+            run_global_search(&widgets_c, &state_timer);
             glib::ControlFlow::Break
         });
-        *pending.borrow_mut() = Some(id);
+        state_c.borrow_mut().search_pending = Some(id);
     });
+}
+
+fn cancel_search_timer(state: &Rc<RefCell<AppState>>) {
+    if let Some(id) = state.borrow_mut().search_pending.take() {
+        id.remove();
+    }
+}
+
+fn clear_search_text(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    cancel_search_timer(state);
+    if !widgets.global_search.text().is_empty() {
+        state.borrow_mut().suppress_search = true;
+        widgets.global_search.set_text("");
+        state.borrow_mut().suppress_search = false;
+    }
 }
 
 fn connect_debounced_search(
@@ -1204,6 +1907,7 @@ fn connect_debounced_search(
 enum TrackListKind {
     Library,
     Favorites,
+    FavoritesPage,
     Recent,
     Added,
     Album,
@@ -1412,6 +2116,7 @@ fn tracks_for_kind(
             }
         }
         TrackListKind::Favorites => tracks_from_store(&widgets.favorites.store),
+        TrackListKind::FavoritesPage => tracks_from_store(&widgets.favorites_page.store),
         TrackListKind::Recent => tracks_from_store(&widgets.recent.store),
         TrackListKind::Added => tracks_from_store(&widgets.added.store),
         TrackListKind::Album => album_detail_tracks(widgets),
@@ -1463,6 +2168,7 @@ fn show_track_menu(
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     popover.set_has_arrow(true);
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu.add_css_class("hd-menu");
     let all_favorite = tracks.iter().all(|track| track.favorite);
 
     add_menu_item(&menu, &popover, "Play", {
@@ -1562,6 +2268,7 @@ fn show_track_menu(
 }
 
 fn present_popover(popover: &gtk::Popover) {
+    theme::tag_surface(popover);
     let popover_c = popover.clone();
     popover.connect_closed(move |_| {
         if popover_c.parent().is_some() {
@@ -1602,6 +2309,7 @@ fn attach_album_menu(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         popover.set_parent(&widgets_c.albums.grid);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        menu.add_css_class("hd-menu");
         add_menu_item(&menu, &popover, "Open Album", {
             let widgets_c = widgets_c.clone();
             let state_c = state_c.clone();
@@ -1660,6 +2368,7 @@ fn attach_artist_menu(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         popover.set_parent(&widgets_c.artists.list);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        menu.add_css_class("hd-menu");
         add_menu_item(&menu, &popover, "Open Artist", {
             let widgets_c = widgets_c.clone();
             let state_c = state_c.clone();
@@ -1708,6 +2417,7 @@ fn attach_playlist_menu(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>) {
         popover.set_parent(&widgets_c.playlists.list);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        menu.add_css_class("hd-menu");
         add_menu_item(&menu, &popover, "Open Playlist", {
             let widgets_c = widgets_c.clone();
             let state_c = state_c.clone();
@@ -1790,6 +2500,7 @@ fn play_tracks_now(
     reconcile_pending_restore(state);
     refresh_queue(widgets, state);
     refresh_recent(widgets, state);
+    refresh_discover(widgets, state);
     sync_playback_ui(widgets, state);
 }
 
@@ -1847,6 +2558,7 @@ fn set_favorite_tracks(
                 "Removed from favorites"
             }));
             refresh_all(widgets, state);
+            sync_playback_ui(widgets, state);
         }
         Err(err) => show_error(widgets, &err.to_string()),
     }
@@ -1903,32 +2615,59 @@ fn handle_engine_event(widgets: &Widgets, state: &Rc<RefCell<AppState>>, event: 
             // A genuine identity change drops that position before the new track
             // can display, apply, or save it.
             reconcile_pending_restore(state);
-            widgets.bar.set_track(track.as_deref());
             refresh_queue(widgets, state);
             refresh_recent(widgets, state);
+            refresh_discover(widgets, state);
+            sync_playback_ui(widgets, state);
         }
         EngineEvent::StateChanged(playback_state) => {
+            state.borrow_mut().syncing_controls = true;
             widgets.bar.set_state(playback_state);
+            widgets.now_playing.set_state(playback_state);
+            state.borrow_mut().syncing_controls = false;
+            let current = current_track_id(&state.borrow());
+            widgets.highlight.update(current, playback_state);
         }
         EngineEvent::Position {
             position_ms,
             duration_ms,
         } => {
-            let seeking = state.borrow().seeking;
-            if state.borrow().pending_restore.is_pending() {
-                let (shown_position, shown_duration) = displayed_progress(&state.borrow());
-                widgets
-                    .bar
-                    .set_progress(shown_position, shown_duration, seeking);
-            } else {
-                widgets.bar.set_progress(position_ms, duration_ms, seeking);
-            }
+            let (shown_position, shown_duration, seeking) = {
+                let mut st = state.borrow_mut();
+                let current = current_track_id(&st);
+                if st.seek_preview.is_some_and(|preview| {
+                    preview.track_id != current
+                        || preview.requested_at.elapsed() > SEEK_PREVIEW_TTL
+                        || position_ms.abs_diff(preview.position_ms) <= 1_500
+                }) {
+                    st.seek_preview = None;
+                }
+                let seeking = st.seeking;
+                if st.pending_restore.is_pending() || st.seek_preview.is_some() {
+                    let (position, duration) = displayed_progress(&st);
+                    (position, duration, seeking)
+                } else {
+                    (position_ms, duration_ms, seeking)
+                }
+            };
+            widgets
+                .bar
+                .set_progress(shown_position, shown_duration, seeking);
+            widgets
+                .now_playing
+                .set_progress(shown_position, shown_duration, seeking);
         }
         EngineEvent::Error(message) => {
             show_error(widgets, &message);
         }
         EngineEvent::EndOfStream => {}
-        EngineEvent::VolumeChanged(_) | EngineEvent::GaplessTransition { .. } => {}
+        EngineEvent::VolumeChanged(volume) => {
+            state.borrow_mut().syncing_controls = true;
+            widgets.bar.set_volume(volume);
+            widgets.now_playing.set_volume(volume);
+            state.borrow_mut().syncing_controls = false;
+        }
+        EngineEvent::GaplessTransition { .. } => {}
     }
     push_mpris(state);
 }
@@ -1961,13 +2700,16 @@ fn handle_command(widgets: &Widgets, state: &Rc<RefCell<AppState>>, cmd: PlayerC
             request_seek(state, ms);
         }
         PlayerCommand::SeekRelativeUs(offset) => {
-            let current = displayed_progress(&state.borrow()).0 as i64;
-            let next = (current + offset / 1000).max(0) as u64;
-            request_seek(state, next);
+            let (current, duration) = {
+                let st = state.borrow();
+                displayed_progress(&st)
+            };
+            if let Some(next) = relative_seek_target(current, offset / 1000, duration) {
+                request_seek(state, next);
+            }
         }
         PlayerCommand::SetVolume(volume) => {
             state.borrow_mut().playback.set_volume(volume);
-            widgets.bar.volume.set_value(volume);
         }
         PlayerCommand::PlayTrack(id) => {
             if let Ok(Some(track)) = db_call(state, |conn| tracks::get_track(conn, id)) {
@@ -2306,6 +3048,7 @@ fn set_scan_visible(widgets: &Widgets, visible: bool) {
 }
 
 fn refresh_all(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    sync_cached_favorites(widgets, state);
     refresh_library(widgets, state);
     refresh_favorites(widgets, state);
     refresh_recent(widgets, state);
@@ -2315,6 +3058,7 @@ fn refresh_all(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     refresh_playlists(widgets, state);
     refresh_queue(widgets, state);
     refresh_folders(widgets, state);
+    refresh_discover(widgets, state);
     if !widgets.global_search.text().trim().is_empty() {
         run_global_search(widgets, state);
     }
@@ -2365,9 +3109,42 @@ fn refresh_library(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     }
 }
 
+fn sync_cached_favorites(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    let Ok(ids) = db_call(state, favorites::favorite_ids) else {
+        return;
+    };
+    state.borrow_mut().playback.queue.sync_favorites(&ids);
+    for store in [
+        &widgets.albums.detail_store,
+        &widgets.artists.detail_store,
+        &widgets.playlists.detail_store,
+    ] {
+        sync_store_favorites(store, &ids);
+    }
+}
+
+fn sync_store_favorites(store: &gio::ListStore, ids: &HashSet<i64>) {
+    let mut tracks = tracks_from_store(store);
+    let mut changed = false;
+    for track in &mut tracks {
+        let favorite = ids.contains(&track.id);
+        if track.favorite != favorite {
+            track.favorite = favorite;
+            changed = true;
+        }
+    }
+    if changed {
+        fill_store(store, &tracks);
+    }
+}
+
 fn refresh_favorites(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     match db_call(state, favorites::list_favorites) {
-        Ok(list) => widgets.favorites.set_tracks(&list, "No favorites"),
+        Ok(list) => {
+            widgets.discover.set_favorite_count(list.len() as i64);
+            widgets.favorites.set_tracks(&list, "No favorites");
+            widgets.favorites_page.set_tracks(&list, "No favorites yet");
+        }
         Err(err) => show_error(widgets, &err.to_string()),
     }
 }
@@ -2386,6 +3163,7 @@ fn refresh_recent(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     match db_call(state, |conn| history::recently_played(conn, limit)) {
         Ok(entries) => {
             let tracks: Vec<Track> = entries.into_iter().map(|entry| entry.track).collect();
+            widgets.discover.set_recent_track(tracks.first());
             widgets
                 .recent
                 .set_tracks(&tracks, "No recently played tracks");
@@ -2437,8 +3215,84 @@ fn refresh_playlists(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
 }
 
 fn refresh_queue(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
-    let tracks = state.borrow().playback.queue.playback_tracks();
+    let (tracks, up_next, shuffle) = {
+        let st = state.borrow();
+        (
+            st.playback.queue.playback_tracks(),
+            st.playback.queue.peek_next().cloned(),
+            st.playback.queue.shuffle_enabled(),
+        )
+    };
+    widgets.sidebar.set_queue_count(tracks.len());
+    widgets.now_playing.set_up_next(up_next.as_ref());
     widgets.queue.set_tracks(&tracks);
+    widgets.queue.set_shuffle_active(shuffle);
+}
+
+fn refresh_discover(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    let data = db_call(state, |conn| {
+        let track_count = tracks::count_tracks(conn)?;
+        let albums = tracks::list_albums(conn, "")?;
+        let artists = tracks::list_artists(conn, "")?;
+        let favorite_count = favorites::count_favorites(conn)?;
+        let recent_track = history::recently_played(conn, 1)?
+            .into_iter()
+            .next()
+            .map(|entry| entry.track);
+        let featured = recent_track
+            .as_ref()
+            .and_then(|track| {
+                let artist = if track.album_artist.trim().is_empty() {
+                    track.display_artist().to_string()
+                } else {
+                    track.album_artist.clone()
+                };
+                albums
+                    .iter()
+                    .find(|album| album.name == track.display_album() && album.artist == artist)
+                    .or_else(|| {
+                        albums
+                            .iter()
+                            .find(|album| album.name == track.display_album())
+                    })
+                    .cloned()
+            })
+            .or_else(|| albums.first().cloned());
+        let featured_tracks = match &featured {
+            Some(album) => tracks::album_tracks(conn, &album.name, &album.artist)?.len() as i64,
+            None => 0,
+        };
+        Ok((
+            track_count,
+            albums.len() as i64,
+            artists.len() as i64,
+            favorite_count,
+            featured,
+            featured_tracks,
+            recent_track,
+        ))
+    });
+    match data {
+        Ok((
+            track_count,
+            album_count,
+            artist_count,
+            favorite_count,
+            featured,
+            featured_tracks,
+            recent_track,
+        )) => {
+            widgets
+                .discover
+                .set_stats(track_count, album_count, artist_count);
+            widgets.discover.set_favorite_count(favorite_count);
+            widgets
+                .discover
+                .set_featured(featured.as_ref(), featured_tracks);
+            widgets.discover.set_recent_track(recent_track.as_ref());
+        }
+        Err(err) => show_error(widgets, &err.to_string()),
+    }
 }
 
 fn refresh_folders(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
@@ -2461,26 +3315,48 @@ fn run_global_search(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
         clear_global_search(widgets, state);
         return;
     }
-    if widgets.stack.visible_child_name().as_deref() != Some("search") {
-        state.borrow_mut().search_section = widgets.sidebar.selected_id();
+    let current_page = widgets
+        .stack
+        .visible_child_name()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| "library".into());
+    if !matches!(current_page.as_str(), "search" | "now-playing" | "queue") {
+        let logical = current_logical_section(widgets, state);
+        state.borrow_mut().search_section = logical;
     }
     let db = state.borrow().db.clone();
     match search_all(&db, &query) {
         Ok(results) => {
             widgets.search.set_results(query.trim(), &results);
             widgets.stack.set_visible_child_name("search");
+            widgets.sidebar.select("search");
         }
         Err(err) => show_error(widgets, &err.to_string()),
     }
 }
 
 fn clear_global_search(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
-    if !widgets.global_search.text().is_empty() {
-        widgets.global_search.set_text("");
+    clear_search_text(widgets, state);
+    widgets.search.reset();
+    let section = {
+        let stored = state.borrow().search_section.clone();
+        normalize_section(&stored).to_string()
+    };
+    show_section(widgets, state, &section);
+}
+
+fn clear_search_silently(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
+    clear_search_text(widgets, state);
+    widgets.search.reset();
+}
+
+fn open_search_target(widgets: &Rc<Widgets>, state: &Rc<RefCell<AppState>>, target: SearchTarget) {
+    clear_search_silently(widgets, state);
+    match target {
+        SearchTarget::Album(album) => open_album(widgets, state, &album),
+        SearchTarget::Artist(artist) => open_artist(widgets, state, &artist),
+        SearchTarget::Playlist(playlist) => open_playlist_id(widgets, state, playlist.id),
     }
-    let section = state.borrow().search_section.clone();
-    widgets.stack.set_visible_child_name(&section);
-    widgets.sidebar.select(&section);
 }
 
 fn open_selected_album(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
@@ -2494,6 +3370,7 @@ fn open_album(widgets: &Widgets, state: &Rc<RefCell<AppState>>, album: &Album) {
         tracks::album_tracks(conn, &album.name, &album.artist)
     }) {
         Ok(tracks) => {
+            state.borrow_mut().search_section = "albums".into();
             widgets.sidebar.select("albums");
             widgets.stack.set_visible_child_name("albums");
             widgets.albums.show_album(album, &tracks);
@@ -2511,6 +3388,7 @@ fn open_selected_artist(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
 fn open_artist(widgets: &Widgets, state: &Rc<RefCell<AppState>>, artist: &Artist) {
     match db_call(state, |conn| tracks::artist_tracks(conn, &artist.name)) {
         Ok(tracks) => {
+            state.borrow_mut().search_section = "artists".into();
             widgets.sidebar.select("artists");
             widgets.stack.set_visible_child_name("artists");
             widgets.artists.show_artist(artist, &tracks);
@@ -2567,26 +3445,13 @@ fn open_playlist_id(widgets: &Widgets, state: &Rc<RefCell<AppState>>, id: i64) {
     match (playlist, tracks) {
         (Ok(Some(playlist)), Ok(tracks)) => {
             state.borrow_mut().current_playlist = Some(id);
+            state.borrow_mut().search_section = "playlists".into();
             widgets.sidebar.select("playlists");
             widgets.stack.set_visible_child_name("playlists");
             widgets.playlists.show_playlist(&playlist, &tracks);
         }
         (Err(err), _) | (_, Err(err)) => show_error(widgets, &err.to_string()),
         _ => {}
-    }
-}
-
-fn open_search_match(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
-    let Some((album, artist, playlist)) = widgets.search.selected_match() else {
-        return;
-    };
-    widgets.global_search.set_text("");
-    if let Some(album) = album {
-        open_album(widgets, state, &album);
-    } else if let Some(artist) = artist {
-        open_artist(widgets, state, &artist);
-    } else if let Some(playlist) = playlist {
-        open_playlist_id(widgets, state, playlist.id);
     }
 }
 
@@ -2635,23 +3500,61 @@ fn reconcile_pending_restore(state: &Rc<RefCell<AppState>>) {
     let mut st = state.borrow_mut();
     let current = current_track_id(&st);
     st.pending_restore = st.pending_restore.reconcile(current);
+    if st.seek_preview.is_some_and(|preview| {
+        preview.track_id != current || preview.requested_at.elapsed() > SEEK_PREVIEW_TTL
+    }) {
+        st.seek_preview = None;
+    }
 }
 
 fn sync_playback_ui(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     reconcile_pending_restore(state);
-    let st = state.borrow();
-    widgets.bar.set_track(st.playback.current_track().as_ref());
-    widgets.bar.set_state(st.playback.state());
-    let (position_ms, duration_ms) = displayed_progress(&st);
+    let (track, playback_state, position_ms, duration_ms, seeking, shuffle, repeat, volume) = {
+        let st = state.borrow();
+        let (position_ms, duration_ms) = displayed_progress(&st);
+        (
+            st.playback.current_track(),
+            st.playback.state(),
+            position_ms,
+            duration_ms,
+            st.seeking,
+            st.playback.queue.shuffle_enabled(),
+            st.playback.queue.repeat(),
+            st.playback.volume(),
+        )
+    };
+    let favorite = match &track {
+        Some(track) => {
+            db_call(state, |conn| favorites::is_favorite(conn, track.id)).unwrap_or(track.favorite)
+        }
+        None => false,
+    };
     widgets
-        .bar
-        .set_progress(position_ms, duration_ms, st.seeking);
+        .highlight
+        .update(track.as_ref().map(|track| track.id), playback_state);
+    let was_syncing = {
+        let mut st = state.borrow_mut();
+        let was = st.syncing_controls;
+        st.syncing_controls = true;
+        was
+    };
+    widgets.bar.set_track(track.as_ref());
+    widgets.now_playing.set_track(track.as_ref());
+    widgets.bar.set_favorite(favorite);
+    widgets.now_playing.set_favorite(favorite);
+    widgets.bar.set_state(playback_state);
+    widgets.now_playing.set_state(playback_state);
+    widgets.bar.set_progress(position_ms, duration_ms, seeking);
     widgets
-        .bar
-        .shuffle
-        .set_active(st.playback.queue.shuffle_enabled());
-    widgets.bar.set_repeat(st.playback.queue.repeat());
-    drop(st);
+        .now_playing
+        .set_progress(position_ms, duration_ms, seeking);
+    widgets.bar.set_volume(volume);
+    widgets.now_playing.set_volume(volume);
+    widgets.bar.set_repeat(repeat);
+    widgets.now_playing.set_repeat(repeat);
+    widgets.bar.set_shuffle(shuffle);
+    widgets.now_playing.set_shuffle(shuffle);
+    state.borrow_mut().syncing_controls = was_syncing;
     push_mpris(state);
 }
 
@@ -2677,6 +3580,7 @@ fn push_mpris(state: &Rc<RefCell<AppState>>) {
 fn restore_settings(state: &Rc<RefCell<AppState>>) {
     let db = state.borrow().db.clone();
     let _ = db.with_conn(|conn| {
+        state.borrow_mut().theme_preference = theme::load_preference(conn);
         if let Some(volume) = tracks::get_state(conn, "volume")? {
             if let Ok(value) = volume.parse::<f64>() {
                 state.borrow_mut().playback.set_volume(value);
@@ -2742,31 +3646,11 @@ fn restore_window(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
             }
         }
         if let Some(section) = section {
-            if section != "search" {
-                widgets.sidebar.select(&section);
-                widgets.stack.set_visible_child_name(&section);
-                state.borrow_mut().search_section = section;
-            }
+            let logical = normalize_section(&section).to_string();
+            show_section(widgets, state, &logical);
         }
     }
-    let (volume, shuffle, repeat, track) = {
-        let st = state.borrow();
-        (
-            st.playback.volume(),
-            st.playback.queue.shuffle_enabled(),
-            st.playback.queue.repeat(),
-            st.playback.current_track(),
-        )
-    };
-    widgets.bar.volume.set_value(volume);
-    widgets.bar.shuffle.set_active(shuffle);
-    widgets.bar.set_repeat(repeat);
-    widgets.bar.set_track(track.as_ref());
-    widgets.bar.set_state(PlaybackState::Stopped);
-    let (position_ms, duration_ms) = displayed_progress(&state.borrow());
-    if position_ms > 0 {
-        widgets.bar.set_progress(position_ms, duration_ms, false);
-    }
+    sync_playback_ui(widgets, state);
 }
 
 fn maybe_first_run(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
@@ -2790,15 +3674,24 @@ fn displayed_progress(state: &AppState) -> (u64, u64) {
     } else {
         track_duration
     };
-    (
-        state
-            .pending_restore
-            .effective_position_ms(state.playback.position_ms(), current_track_id(state)),
-        duration_ms,
-    )
+    let current = current_track_id(state);
+    let engine_position = state
+        .pending_restore
+        .effective_position_ms(state.playback.position_ms(), current);
+    let preview_position = state.seek_preview.and_then(|preview| {
+        (preview.track_id == current && preview.requested_at.elapsed() <= SEEK_PREVIEW_TTL)
+            .then_some(preview.position_ms)
+    });
+    let position = preview_position.unwrap_or(engine_position);
+    let position = if duration_ms > 0 {
+        position.min(duration_ms)
+    } else {
+        position
+    };
+    (position, duration_ms)
 }
 
-fn request_seek(state: &Rc<RefCell<AppState>>, position_ms: u64) {
+fn request_seek(state: &Rc<RefCell<AppState>>, position_ms: u64) -> bool {
     reconcile_pending_restore(state);
     let (engine_active, engine_position_ms, pending, current) = {
         let st = state.borrow();
@@ -2820,12 +3713,23 @@ fn request_seek(state: &Rc<RefCell<AppState>>, position_ms: u64) {
         engine_active,
         seek_succeeded,
     );
-    state.borrow_mut().pending_restore = decision.pending;
-    if decision.notify_seeked {
-        if let Some(mpris) = state.borrow().mpris.as_ref() {
-            mpris.notify_seeked(position_ms);
+    {
+        let mut st = state.borrow_mut();
+        st.pending_restore = decision.pending;
+        if decision.notify_seeked {
+            st.seek_preview = Some(SeekPreview {
+                track_id: current,
+                position_ms: decision.displayed_position_ms,
+                requested_at: Instant::now(),
+            });
         }
     }
+    if decision.notify_seeked {
+        if let Some(mpris) = state.borrow().mpris.as_ref() {
+            mpris.notify_seeked(decision.displayed_position_ms);
+        }
+    }
+    decision.notify_seeked
 }
 
 fn handle_previous(state: &Rc<RefCell<AppState>>) {
@@ -2899,6 +3803,7 @@ fn persist_state(
     state: &Rc<RefCell<AppState>>,
 ) {
     reconcile_pending_restore(state);
+    let last_section = current_logical_section(widgets, state);
     let st = state.borrow();
     let _ = st.db.with_conn(|conn| {
         tracks::set_state(conn, "volume", &st.playback.volume().to_string())?;
@@ -2912,7 +3817,7 @@ fn persist_state(
             },
         )?;
         tracks::set_state(conn, "repeat", st.playback.queue.repeat().as_str())?;
-        tracks::set_state(conn, "last_section", &widgets.sidebar.selected_id())?;
+        tracks::set_state(conn, "last_section", &last_section)?;
         let current = current_track_id(&st);
         if let Some(track_id) = current {
             tracks::set_state(conn, "last_track_id", &track_id.to_string())?;
@@ -2922,8 +3827,7 @@ fn persist_state(
         tracks::set_state(
             conn,
             "last_position_ms",
-            &persisted_position_ms(st.playback.position_ms(), st.pending_restore, current)
-                .to_string(),
+            &displayed_progress(&st).0.to_string(),
         )?;
         if let Ok(json) = st.playback.queue.snapshot_json() {
             tracks::set_state(conn, "queue", &json)?;
@@ -3048,6 +3952,8 @@ fn add_tracks_to_playlist_dialog(
         return;
     }
     let dialog = adw::AlertDialog::new(Some("Add to Playlist"), None);
+    dialog.add_css_class("hd-dialog");
+    theme::tag_surface(&dialog);
     dialog.add_response("cancel", "Cancel");
     let names: Vec<&str> = playlists.iter().map(|p| p.name.as_str()).collect();
     let dropdown = gtk::DropDown::from_strings(&names);
@@ -3091,6 +3997,8 @@ fn prompt_text<F>(
     F: Fn(String) + 'static,
 {
     let dialog = adw::AlertDialog::new(Some(heading), None);
+    dialog.add_css_class("hd-dialog");
+    theme::tag_surface(&dialog);
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("ok", "Save");
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
@@ -3113,6 +4021,8 @@ where
     F: Fn() + 'static,
 {
     let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_css_class("hd-dialog");
+    theme::tag_surface(&dialog);
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("ok", action);
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
@@ -3129,9 +4039,35 @@ fn handle_escape(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     if close_open_popover(widgets.window.upcast_ref()) {
         return;
     }
+    let page = widgets.stack.visible_child_name();
+    if page.as_deref() == Some("now-playing") {
+        leave_now_playing(widgets, state);
+        return;
+    }
+    if page.as_deref() == Some("queue") {
+        let logical = {
+            let stored = state.borrow().search_section.clone();
+            normalize_section(&stored).to_string()
+        };
+        show_section(widgets, state, &logical);
+        return;
+    }
     if !widgets.global_search.text().is_empty()
         || widgets.stack.visible_child_name().as_deref() == Some("search")
     {
+        if widgets.global_search.text().trim().is_empty()
+            && widgets.stack.visible_child_name().as_deref() == Some("search")
+        {
+            clear_selection(&widgets.search.track_list);
+            clear_search_silently(widgets, state);
+            let logical = {
+                let stored = state.borrow().search_section.clone();
+                normalize_section(&stored).to_string()
+            };
+            state.borrow_mut().search_section = logical.clone();
+            show_section(widgets, state, &logical);
+            return;
+        }
         clear_global_search(widgets, state);
         return;
     }
@@ -3155,6 +4091,7 @@ fn handle_escape(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
     }
     clear_selection(&widgets.library.list);
     clear_selection(&widgets.favorites.list);
+    clear_selection(&widgets.favorites_page.list);
     clear_selection(&widgets.recent.list);
     clear_selection(&widgets.added.list);
     clear_selection(&widgets.queue.list);
@@ -3162,8 +4099,7 @@ fn handle_escape(widgets: &Widgets, state: &Rc<RefCell<AppState>>) {
 
 fn adjust_volume(widgets: &Widgets, state: &Rc<RefCell<AppState>>, delta: f64) {
     let next = (state.borrow().playback.volume() + delta).clamp(0.0, 1.0);
-    state.borrow_mut().playback.set_volume(next);
-    widgets.bar.volume.set_value(next);
+    set_volume_and_sync(widgets, state, next);
 }
 
 fn text_input_focused(window: &adw::ApplicationWindow) -> bool {

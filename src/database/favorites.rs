@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::{params, Connection};
 
 use crate::database::tracks::{self, map_track};
@@ -82,4 +84,15 @@ pub fn list_favorites(conn: &Connection) -> anyhow::Result<Vec<Track>> {
 pub fn count_favorites(conn: &Connection) -> anyhow::Result<i64> {
     let count = conn.query_row("SELECT COUNT(*) FROM favorites", [], |row| row.get(0))?;
     Ok(count)
+}
+
+/// Returns the set of favorited track ids for synchronizing cached UI data.
+pub fn favorite_ids(conn: &Connection) -> anyhow::Result<HashSet<i64>> {
+    let mut stmt = conn.prepare("SELECT track_id FROM favorites")?;
+    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+    let mut ids = HashSet::new();
+    for row in rows {
+        ids.insert(row?);
+    }
+    Ok(ids)
 }

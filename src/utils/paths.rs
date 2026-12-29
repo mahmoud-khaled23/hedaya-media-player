@@ -38,8 +38,18 @@ pub fn artwork_cache_dir() -> PathBuf {
     cache_dir().join("artwork")
 }
 
+pub fn thumbnail_cache_dir() -> PathBuf {
+    cache_dir().join("thumbnails")
+}
+
 pub fn ensure_dirs() -> anyhow::Result<()> {
-    for dir in [data_dir(), cache_dir(), config_dir(), artwork_cache_dir()] {
+    for dir in [
+        data_dir(),
+        cache_dir(),
+        config_dir(),
+        artwork_cache_dir(),
+        thumbnail_cache_dir(),
+    ] {
         fs::create_dir_all(&dir)?;
     }
     Ok(())

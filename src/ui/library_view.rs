@@ -4,6 +4,8 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 use crate::models::Track;
+use crate::ui::playback_highlight::PlaybackHighlight;
+use crate::ui::widgets::{self, Cover};
 use crate::utils::time::format_duration_ms;
 
 #[derive(Clone)]
@@ -24,26 +26,36 @@ pub struct LibraryView {
 }
 
 impl LibraryView {
-    pub fn new() -> Self {
+    pub fn new(highlight: &PlaybackHighlight) -> Self {
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Filter library"));
         search.set_hexpand(true);
         search.set_tooltip_text(Some("Filter by title, artist, or album"));
+        search.add_css_class("hd-search");
+        search.set_widget_name("library-search");
 
         let sort = gtk::DropDown::from_strings(&["Title", "Artist", "Album", "Date Added"]);
         sort.set_tooltip_text(Some("Sort tracks"));
+        sort.set_valign(gtk::Align::Center);
 
         let status = gtk::Label::new(Some("No tracks yet"));
         status.set_xalign(0.0);
-        status.add_css_class("dim-label");
+        status.add_css_class("hd-status");
+        status.add_css_class("hd-caption");
+        widgets::apply_numerals(&status);
 
-        let (list, store) = track_list_view();
+        let (list, store) = track_list_view(highlight);
 
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .child(&list)
             .build();
+
+        let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        shell.add_css_class("hd-list-shell");
+        shell.set_vexpand(true);
+        shell.append(&scrolled);
 
         let empty = empty_page(
             "folder-music-symbolic",
@@ -53,7 +65,7 @@ impl LibraryView {
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
-        stack.add_named(&scrolled, Some("list"));
+        stack.add_named(&shell, Some("list"));
         stack.add_named(&empty, Some("empty"));
         stack.set_visible_child_name("empty");
 
@@ -66,23 +78,36 @@ impl LibraryView {
             "Favorite",
             "Add or remove the selected tracks from favorites",
         );
+        play_btn.add_css_class("suggested-action");
+        play_btn.add_css_class("hd-primary");
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         controls.append(&search);
         controls.append(&sort);
 
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let actions = gtk::FlowBox::new();
+        actions.add_css_class("hd-action-flow");
+        actions.set_selection_mode(gtk::SelectionMode::None);
+        actions.set_max_children_per_line(5);
+        actions.set_min_children_per_line(1);
+        actions.set_column_spacing(8);
+        actions.set_row_spacing(6);
+        actions.set_halign(gtk::Align::Start);
         actions.append(&play_btn);
         actions.append(&play_next_btn);
         actions.append(&queue_btn);
         actions.append(&playlist_btn);
         actions.append(&favorite_btn);
 
+        let heading = widgets::page_heading(
+            "Library",
+            "Every track Hedaya has indexed, sorted your way.",
+        );
+
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        widget.set_margin_top(12);
-        widget.set_margin_bottom(12);
-        widget.set_margin_start(12);
-        widget.set_margin_end(12);
+        widget.add_css_class("hd-page");
+        widget.set_vexpand(true);
+        widget.append(&heading);
         widget.append(&controls);
         widget.append(&actions);
         widget.append(&status);
@@ -105,6 +130,29 @@ impl LibraryView {
         }
     }
 
+    /// Marks this view as embedded inside the Discover page: removes the
+    /// duplicate page padding/heading and uses the compact icon-less empty
+    /// state so it fits beneath the Bento hero.
+    pub fn set_embedded(&self) {
+        self.widget.remove_css_class("hd-page");
+        self.widget.add_css_class("hd-embedded");
+        if let Some(heading) = widgets::find_named::<gtk::Box>(&self.widget, "page-heading") {
+            heading.set_visible(false);
+        }
+        self.empty.set_icon_name(None::<&str>);
+    }
+
+    fn set_empty_icon(&self, icon: &str) {
+        // Check the widget class rather than a per-clone flag: `LibraryView`
+        // is cloned into both `Widgets` and `DiscoverView`, and only the GTK
+        // object state is shared between those handles.
+        if self.widget.has_css_class("hd-embedded") {
+            self.empty.set_icon_name(None::<&str>);
+        } else {
+            self.empty.set_icon_name(Some(icon));
+        }
+    }
+
     pub fn set_tracks(&self, tracks: &[Track], query: &str, has_folders: bool) {
         fill_store(&self.store, tracks);
         let count = tracks.len();
@@ -115,18 +163,18 @@ impl LibraryView {
         });
         if count == 0 {
             if !query.trim().is_empty() {
-                self.empty.set_icon_name(Some("system-search-symbolic"));
+                self.set_empty_icon("system-search-symbolic");
                 self.empty.set_title("No matching tracks");
                 self.empty
                     .set_description(Some("Try a different title, artist, or album."));
             } else if !has_folders {
-                self.empty.set_icon_name(Some("folder-music-symbolic"));
+                self.set_empty_icon("folder-music-symbolic");
                 self.empty.set_title("Add your music");
                 self.empty.set_description(Some(
                     "Choose a music folder to build your library. Hedaya reads files in place and never changes them.",
                 ));
             } else {
-                self.empty.set_icon_name(Some("audio-x-generic-symbolic"));
+                self.set_empty_icon("audio-x-generic-symbolic");
                 self.empty.set_title("Library is empty");
                 self.empty.set_description(Some(
                     "The registered folders have no supported audio files yet. Rescan after adding music.",
@@ -149,17 +197,18 @@ impl LibraryView {
 
 impl Default for LibraryView {
     fn default() -> Self {
-        Self::new()
+        Self::new(&PlaybackHighlight::new())
     }
 }
 
-pub fn track_list_view() -> (gtk::ListView, gio::ListStore) {
+pub fn track_list_view(highlight: &PlaybackHighlight) -> (gtk::ListView, gio::ListStore) {
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     let selection = gtk::MultiSelection::new(Some(store.clone()));
-    let list = gtk::ListView::new(Some(selection), Some(track_factory()));
-    list.add_css_class("boxed-list");
+    let list = gtk::ListView::new(Some(selection), Some(track_factory(highlight)));
+    list.add_css_class("hd-track-list");
     list.set_vexpand(true);
     list.set_single_click_activate(false);
+    highlight.register(&list);
     (list, store)
 }
 
@@ -214,72 +263,72 @@ pub fn tracks_from_store(store: &gio::ListStore) -> Vec<Track> {
     tracks
 }
 
-pub fn track_factory() -> gtk::SignalListItemFactory {
+pub fn track_factory(highlight: &PlaybackHighlight) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(6);
-        row.set_margin_bottom(6);
-        row.set_margin_start(8);
-        row.set_margin_end(8);
         row.add_css_class("track-row");
 
-        let art = gtk::Picture::new();
-        art.set_size_request(40, 40);
-        art.set_content_fit(gtk::ContentFit::Cover);
-        art.set_can_shrink(true);
-        art.add_css_class("artwork");
-        art.set_widget_name("art");
-
-        let fallback = gtk::Image::from_icon_name("audio-x-generic-symbolic");
-        fallback.set_pixel_size(28);
-        fallback.set_widget_name("art-fallback");
-        fallback.set_visible(false);
-
-        let art_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        art_box.set_size_request(40, 40);
-        art_box.set_halign(gtk::Align::Center);
-        art_box.set_valign(gtk::Align::Center);
-        art_box.append(&art);
-        art_box.append(&fallback);
-        art_box.set_widget_name("art-box");
+        let cover = Cover::new(44, "audio-x-generic-symbolic", "hedaya-track");
+        cover.widget.add_css_class("hd-track-art");
+        cover.widget.set_halign(gtk::Align::Center);
+        cover.widget.set_valign(gtk::Align::Center);
 
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
         let title = gtk::Label::new(None);
         title.set_xalign(0.0);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_widget_name("title");
-        title.add_css_class("heading");
+        title.add_css_class("hd-track-title");
         let subtitle = gtk::Label::new(None);
         subtitle.set_xalign(0.0);
-        subtitle.add_css_class("dim-label");
+        subtitle.add_css_class("hd-track-subtitle");
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
         subtitle.set_widget_name("subtitle");
         text.append(&title);
         text.append(&subtitle);
 
+        let playing_indicator = gtk::Image::from_icon_name("media-playback-start-symbolic");
+        playing_indicator.set_widget_name("playing-indicator");
+        playing_indicator.add_css_class("hd-playing-indicator");
+        playing_indicator.set_pixel_size(15);
+        playing_indicator.set_size_request(18, 18);
+        playing_indicator.set_valign(gtk::Align::Center);
+        playing_indicator.set_halign(gtk::Align::Center);
+        playing_indicator.set_opacity(0.0);
+        playing_indicator.set_can_target(false);
+
         let favorite = gtk::Image::from_icon_name("starred-symbolic");
         favorite.set_widget_name("favorite");
+        favorite.add_css_class("hd-track-fav");
+        favorite.set_pixel_size(14);
         favorite.set_tooltip_text(Some("Favorite"));
+        favorite.set_valign(gtk::Align::Center);
         favorite.set_visible(false);
 
         let duration = gtk::Label::new(None);
-        duration.add_css_class("dim-label");
+        duration.add_css_class("hd-track-duration");
+        duration.add_css_class("hd-numeric");
         duration.set_widget_name("duration");
         duration.set_width_chars(5);
         duration.set_xalign(1.0);
+        duration.set_valign(gtk::Align::Center);
+        widgets::apply_numerals(&duration);
 
-        row.append(&art_box);
+        row.append(&cover.widget);
         row.append(&text);
+        row.append(&playing_indicator);
         row.append(&favorite);
         row.append(&duration);
         item.set_child(Some(&row));
         item.set_activatable(true);
     });
 
-    factory.connect_bind(|_, item| {
+    let highlight = highlight.clone();
+    factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let Some(row) = item.child().and_downcast::<gtk::Box>() else {
             return;
@@ -289,7 +338,8 @@ pub fn track_factory() -> gtk::SignalListItemFactory {
         };
         let track = obj.borrow::<Track>();
         row.set_widget_name(&format!("pos-{}", item.position()));
-        bind_artwork(&row, track.artwork_path.as_deref());
+        let seed = widgets::track_seed(&track);
+        widgets::set_cover_artwork(&row, track.artwork_path.as_deref(), Some(&seed), 72);
         if let Some(title) = find_named::<gtk::Label>(&row, "title") {
             title.set_text(track.display_title());
         }
@@ -327,65 +377,43 @@ pub fn track_factory() -> gtk::SignalListItemFactory {
             track.display_artist(),
             track.path
         )));
+        widgets::set_accessible(
+            &row,
+            &format!(
+                "{} by {} from {}",
+                track.display_title(),
+                track.display_artist(),
+                track.display_album()
+            ),
+            Some(&track.path),
+        );
+        highlight.apply_row(&row, &track);
     });
     factory
 }
 
 pub fn bind_artwork(row: &gtk::Box, path: Option<&str>) {
-    let art = find_named::<gtk::Picture>(row, "art");
-    let fallback = find_named::<gtk::Image>(row, "art-fallback");
-    let exists = path
-        .map(|path| std::path::Path::new(path).exists())
-        .unwrap_or(false);
-    if let (Some(art), Some(path)) = (art.as_ref(), path) {
-        if exists {
-            art.set_filename(Some(path));
-            art.set_visible(true);
-            if let Some(fallback) = fallback {
-                fallback.set_visible(false);
-            }
-            return;
-        }
-    }
-    if let Some(art) = art {
-        art.set_visible(false);
-        art.set_filename(None::<&str>);
-    }
-    if let Some(fallback) = fallback {
-        fallback.set_visible(true);
-    }
+    widgets::set_cover_artwork(row, path, None, 72);
 }
 
 pub fn empty_page(icon: &str, title: &str, description: &str) -> adw::StatusPage {
-    adw::StatusPage::builder()
+    let page = adw::StatusPage::builder()
         .icon_name(icon)
         .title(title)
         .description(description)
         .vexpand(true)
-        .build()
+        .build();
+    widgets::style_status_page(&page);
+    page
 }
 
 pub fn action_button(label: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
-    button.set_tooltip_text(Some(tooltip));
-    button
+    widgets::label_button(label, tooltip)
 }
 
 pub fn find_named<T: IsA<gtk::Widget> + glib::types::StaticType>(
     container: &gtk::Box,
     name: &str,
 ) -> Option<T> {
-    let mut child = container.first_child();
-    while let Some(widget) = child {
-        if widget.widget_name() == name {
-            return widget.downcast::<T>().ok();
-        }
-        if let Some(inner) = widget.downcast_ref::<gtk::Box>() {
-            if let Some(found) = find_named::<T>(inner, name) {
-                return Some(found);
-            }
-        }
-        child = widget.next_sibling();
-    }
-    None
+    widgets::find_named(container, name)
 }

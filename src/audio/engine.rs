@@ -244,8 +244,17 @@ impl AudioEngine {
         Ok(())
     }
 
-    pub fn seek_ms(&mut self, position_ms: u64) -> anyhow::Result<()> {
+    pub fn is_seekable(&self) -> bool {
         if !self.state.is_active() {
+            return false;
+        }
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        self.playbin.query(&mut query);
+        query.result().0
+    }
+
+    pub fn seek_ms(&mut self, position_ms: u64) -> anyhow::Result<()> {
+        if !self.state.is_active() || !self.is_seekable() {
             anyhow::bail!("seek unavailable");
         }
         let pos = gst::ClockTime::from_mseconds(position_ms);

@@ -160,6 +160,22 @@ pub fn persisted_position_ms(
     pending.effective_position_ms(engine_position_ms, current_track_id)
 }
 
+/// Relative seek step used by the transport controls and keyboard shortcuts.
+pub const RELATIVE_SEEK_STEP_MS: i64 = 10_000;
+
+/// Target position for a relative seek, clamped to the known track bounds.
+///
+/// Returns `None` when the duration is unavailable, so callers never issue an
+/// unconstrained seek against a stream whose length is unknown.
+pub fn relative_seek_target(current_ms: u64, delta_ms: i64, duration_ms: u64) -> Option<u64> {
+    if duration_ms == 0 {
+        return None;
+    }
+    let current = i128::from(current_ms.min(duration_ms));
+    let target = (current + i128::from(delta_ms)).clamp(0, i128::from(duration_ms));
+    Some(target as u64)
+}
+
 pub fn previous_action(effective_position_ms: u64) -> PreviousAction {
     if effective_position_ms > PREVIOUS_RESTART_MS {
         PreviousAction::RestartCurrent
@@ -264,5 +280,39 @@ mod tests {
         assert_eq!(pending.effective_position_ms(0, Some(2)), 0);
         assert_eq!(pending.seek_target_ms(Some(1)), Some(12_000));
         assert_eq!(pending.seek_target_ms(Some(2)), None);
+    }
+
+    #[test]
+    fn relative_seek_moves_by_ten_seconds_inside_bounds() {
+        assert_eq!(
+            relative_seek_target(30_000, RELATIVE_SEEK_STEP_MS, 180_000),
+            Some(40_000)
+        );
+        assert_eq!(
+            relative_seek_target(30_000, -RELATIVE_SEEK_STEP_MS, 180_000),
+            Some(20_000)
+        );
+    }
+
+    #[test]
+    fn relative_seek_clamps_at_start_and_end() {
+        assert_eq!(
+            relative_seek_target(3_500, -RELATIVE_SEEK_STEP_MS, 180_000),
+            Some(0)
+        );
+        assert_eq!(
+            relative_seek_target(175_000, RELATIVE_SEEK_STEP_MS, 180_000),
+            Some(180_000)
+        );
+        assert_eq!(
+            relative_seek_target(0, RELATIVE_SEEK_STEP_MS, 8_000),
+            Some(8_000)
+        );
+    }
+
+    #[test]
+    fn relative_seek_is_unavailable_without_duration() {
+        assert_eq!(relative_seek_target(5_000, RELATIVE_SEEK_STEP_MS, 0), None);
+        assert_eq!(relative_seek_target(0, -RELATIVE_SEEK_STEP_MS, 0), None);
     }
 }

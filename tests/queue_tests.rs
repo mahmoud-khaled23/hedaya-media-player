@@ -1,5 +1,7 @@
 mod common;
 
+use std::collections::HashSet;
+
 use hedaya::audio::Queue;
 use hedaya::models::RepeatMode;
 
@@ -144,6 +146,29 @@ fn queue_restore_json_keeps_current_track() {
     let queue = Queue::restore_json(json).expect("queue json should restore");
     assert_eq!(queue.current_track().unwrap().title, "Keep Two");
     assert_eq!(queue.len(), 2);
+}
+
+#[test]
+fn sync_favorites_updates_cached_queue_tracks() {
+    let mut queue = Queue::new();
+    queue.replace(
+        vec![
+            sample_track(1, "A"),
+            sample_track(2, "B"),
+            sample_track(3, "C"),
+        ],
+        Some(1),
+    );
+    queue.sync_favorites(&HashSet::from([2]));
+    assert!(!queue.tracks()[0].favorite);
+    assert!(queue.tracks()[1].favorite);
+    assert!(!queue.tracks()[2].favorite);
+
+    queue.sync_favorites(&HashSet::from([1, 3]));
+    assert!(queue.tracks()[0].favorite);
+    assert!(!queue.tracks()[1].favorite);
+    assert!(queue.tracks()[2].favorite);
+    assert!(queue.current_track().unwrap().favorite);
 }
 
 #[test]

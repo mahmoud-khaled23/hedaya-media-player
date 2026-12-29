@@ -1,0 +1,2345 @@
+/* ==========================================================================
+   Hedaya — Concept D: Vibrant Contemporary
+   --------------------------------------------------------------------------
+   Single centralized GTK stylesheet. Every color, radius, spacing step, and
+   font stack used by the interface is defined here.
+
+   Theme tokens
+   ------------
+   Light tokens use the `_l` suffix, dark tokens the `_d` suffix. The root
+   window carries `.hedaya-light` or `.hedaya-dark` (kept in sync with
+   AdwStyleManager) and every component rule is scoped under one of those two
+   classes so the two appearances never leak into each other.
+
+   Scale
+   -----
+   Radii:   sm 10px · md 14px · lg 20px · xl 26px · pill 999px
+   Spacing: 4 · 6 · 8 · 12 · 16 · 20 · 24 · 28  (applied by layout code)
+   Type:    Display/titles  "Bricolage Grotesque"
+            Body/UI         "Plus Jakarta Sans"
+            Numerals/caps   "DM Sans"
+            Fallbacks       "Cantarell", "Noto Sans", sans-serif
+   ========================================================================== */
+
+/* ---- Brand constants (shared by both themes) ---------------------------- */
+
+@define-color hd_brand_coral #c82d25;
+@define-color hd_brand_coral_soft #ff8a6b;
+@define-color hd_brand_on_color #ffffff;
+@define-color hd_brand_on_color_muted rgba(255, 255, 255, 0.82);
+@define-color hd_brand_on_color_faint rgba(255, 255, 255, 0.64);
+@define-color hd_brand_glass rgba(255, 255, 255, 0.15);
+@define-color hd_brand_glass_hover rgba(255, 255, 255, 0.24);
+@define-color hd_brand_glass_border rgba(255, 255, 255, 0.26);
+
+/* ---- Light theme tokens ------------------------------------------------- */
+
+@define-color hd_bg_l #f4f1ec;
+@define-color hd_bg_alt_l #ece8e1;
+@define-color hd_surface_l #fffdf9;
+@define-color hd_surface_2_l #efebe4;
+@define-color hd_surface_3_l #e5dfd6;
+@define-color hd_surface_hover_l #f0ece5;
+@define-color hd_surface_active_l #e7e1d8;
+@define-color hd_text_l #171a22;
+@define-color hd_text_2_l #505568;
+@define-color hd_text_3_l #5f6477;
+@define-color hd_border_l rgba(23, 26, 34, 0.10);
+@define-color hd_border_strong_l rgba(23, 26, 34, 0.18);
+@define-color hd_accent_bg_l #c82d25;
+@define-color hd_accent_hover_l #a9231c;
+@define-color hd_accent_text_l #b0251d;
+@define-color hd_accent_fg_l #ffffff;
+@define-color hd_accent_soft_l rgba(200, 45, 37, 0.12);
+@define-color hd_selected_bg_l rgba(200, 45, 37, 0.11);
+@define-color hd_focus_l rgba(200, 45, 37, 0.38);
+@define-color hd_danger_l #b3261e;
+@define-color hd_success_l #1e6e48;
+@define-color hd_shadow_l rgba(22, 25, 36, 0.13);
+@define-color hd_shadow_soft_l rgba(22, 25, 36, 0.08);
+@define-color hd_overlay_l rgba(17, 20, 29, 0.42);
+@define-color hd_pill_active_l #fffdf9;
+@define-color hd_notice_bg_l rgba(200, 45, 37, 0.09);
+@define-color hd_stage_shadow_l rgba(0, 0, 0, 0.35);
+
+/* ---- Dark theme tokens -------------------------------------------------- */
+
+@define-color hd_bg_d #0d1016;
+@define-color hd_bg_alt_d #090c11;
+@define-color hd_surface_d #161a23;
+@define-color hd_surface_2_d #1e2430;
+@define-color hd_surface_3_d #283040;
+@define-color hd_surface_hover_d #202634;
+@define-color hd_surface_active_d #2b3345;
+@define-color hd_text_d #f2f4fa;
+@define-color hd_text_2_d #b6bdce;
+@define-color hd_text_3_d #8f98ad;
+@define-color hd_border_d rgba(255, 255, 255, 0.09);
+@define-color hd_border_strong_d rgba(255, 255, 255, 0.17);
+@define-color hd_accent_bg_d #b83026;
+@define-color hd_accent_hover_d #c8362b;
+@define-color hd_accent_text_d #ff8b6f;
+@define-color hd_accent_fg_d #ffffff;
+@define-color hd_accent_soft_d rgba(255, 139, 111, 0.15);
+@define-color hd_selected_bg_d rgba(255, 139, 111, 0.16);
+@define-color hd_focus_d rgba(255, 139, 111, 0.45);
+@define-color hd_danger_d #ff8a80;
+@define-color hd_success_d #6fd6a4;
+@define-color hd_shadow_d rgba(0, 0, 0, 0.46);
+@define-color hd_shadow_soft_d rgba(0, 0, 0, 0.30);
+@define-color hd_overlay_d rgba(0, 0, 0, 0.62);
+@define-color hd_pill_active_d #283040;
+@define-color hd_notice_bg_d rgba(255, 139, 111, 0.12);
+@define-color hd_stage_shadow_d rgba(0, 0, 0, 0.5);
+
+/* ---- Navigation dock tokens (signature navy, both themes) --------------- */
+
+@define-color hd_nav_bg_l #0f1a30;
+@define-color hd_nav_bg_d #080d18;
+@define-color hd_nav_text_l #f4f7ff;
+@define-color hd_nav_text_d #eef2ff;
+@define-color hd_nav_muted_l #9aa7c6;
+@define-color hd_nav_muted_d #8f9dbf;
+@define-color hd_nav_hover_l rgba(255, 255, 255, 0.08);
+@define-color hd_nav_hover_d rgba(255, 255, 255, 0.07);
+@define-color hd_nav_active_l rgba(255, 255, 255, 0.15);
+@define-color hd_nav_active_d rgba(255, 255, 255, 0.12);
+@define-color hd_nav_active_border_l rgba(255, 255, 255, 0.18);
+@define-color hd_nav_active_border_d rgba(255, 255, 255, 0.13);
+@define-color hd_nav_border_l rgba(255, 255, 255, 0.09);
+@define-color hd_nav_border_d rgba(255, 255, 255, 0.07);
+
+/* ---- Root surfaces ------------------------------------------------------ */
+
+window.hedaya-light {
+  background-color: @hd_bg_l;
+  color: @hd_text_l;
+  font-family: "Plus Jakarta Sans", "Cantarell", "Noto Sans", sans-serif;
+  font-size: 13px;
+}
+
+window.hedaya-dark {
+  background-color: @hd_bg_d;
+  color: @hd_text_d;
+  font-family: "Plus Jakarta Sans", "Cantarell", "Noto Sans", sans-serif;
+  font-size: 13px;
+}
+
+.hedaya-light {
+  color: @hd_text_l;
+  font-family: "Plus Jakarta Sans", "Cantarell", "Noto Sans", sans-serif;
+  font-size: 13px;
+}
+
+.hedaya-dark {
+  color: @hd_text_d;
+  font-family: "Plus Jakarta Sans", "Cantarell", "Noto Sans", sans-serif;
+  font-size: 13px;
+}
+
+.hedaya-light .hd-content,
+.hedaya-light .hd-page,
+.hedaya-light .hd-discover,
+.hedaya-light .hd-search-page,
+.hedaya-light scrolledwindow,
+.hedaya-light viewport {
+  background-color: transparent;
+  color: @hd_text_l;
+}
+
+.hedaya-dark .hd-content,
+.hedaya-dark .hd-page,
+.hedaya-dark .hd-discover,
+.hedaya-dark .hd-search-page,
+.hedaya-dark scrolledwindow,
+.hedaya-dark viewport {
+  background-color: transparent;
+  color: @hd_text_d;
+}
+
+/* ---- Typography --------------------------------------------------------- */
+
+.hd-display {
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.8px;
+}
+
+.hd-page-title {
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+}
+
+.hd-section-title {
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -0.2px;
+}
+
+.hd-body {
+  font-size: 13px;
+  font-weight: 450;
+}
+
+.hd-caption {
+  font-family: "DM Sans", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+}
+
+.hd-eyebrow {
+  font-family: "DM Sans", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1.3px;
+}
+
+.hd-numeric {
+  font-family: "DM Sans", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.hedaya-light .dim-label {
+  color: @hd_text_2_l;
+  opacity: 1;
+}
+
+.hedaya-dark .dim-label {
+  color: @hd_text_2_d;
+  opacity: 1;
+}
+
+.hedaya-light .hd-caption,
+.hedaya-light .hd-card-subtitle,
+.hedaya-light .hd-muted {
+  color: @hd_text_3_l;
+}
+
+.hedaya-dark .hd-caption,
+.hedaya-dark .hd-card-subtitle,
+.hedaya-dark .hd-muted {
+  color: @hd_text_3_d;
+}
+
+/* ---- Navigation dock (68px navy icon dock) ------------------------------ */
+
+.hd-dock {
+  min-width: 68px;
+  padding: 12px 8px 14px 8px;
+  color: @hd_nav_text_l;
+}
+
+.hedaya-light .hd-dock {
+  background-color: @hd_nav_bg_l;
+  border-right: 1px solid @hd_nav_border_l;
+}
+
+.hedaya-dark .hd-dock {
+  background-color: @hd_nav_bg_d;
+  border-right: 1px solid @hd_nav_border_d;
+}
+
+.hd-dock-brand {
+  margin-bottom: 10px;
+}
+
+.hd-brand-mark {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 14px;
+  background-image: linear-gradient(135deg, #e04a38 0%, #c82d25 55%, #8f1f1a 100%);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+}
+
+.hd-brand-letter {
+  color: @hd_brand_on_color;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.hd-dock-list,
+.hd-dock-list > row {
+  background-color: transparent;
+  color: @hd_nav_text_l;
+}
+
+.hd-dock-list > row {
+  padding: 0;
+  margin: 2px 0;
+  min-height: 0;
+  border-radius: 16px;
+}
+
+.hd-nav-row {
+  min-width: 52px;
+  min-height: 52px;
+  border-radius: 16px;
+  padding: 6px 4px;
+  color: @hd_nav_muted_l;
+  transition: 160ms ease;
+}
+
+.hedaya-dark .hd-nav-row {
+  color: @hd_nav_muted_d;
+}
+
+.hd-dock-list > row:hover .hd-nav-row,
+.hd-nav-row:hover {
+  background-color: @hd_nav_hover_l;
+  color: @hd_nav_text_l;
+}
+
+.hedaya-dark .hd-dock-list > row:hover .hd-nav-row,
+.hedaya-dark .hd-nav-row:hover {
+  background-color: @hd_nav_hover_d;
+}
+
+.hd-nav-row.hd-active {
+  background-color: @hd_nav_active_l;
+  color: @hd_nav_text_l;
+  box-shadow: inset 0 0 0 1px @hd_nav_active_border_l;
+}
+
+.hedaya-dark .hd-nav-row.hd-active {
+  background-color: @hd_nav_active_d;
+  box-shadow: inset 0 0 0 1px @hd_nav_active_border_d;
+}
+
+.hd-nav-icon {
+  color: inherit;
+}
+
+.hd-nav-label {
+  color: inherit;
+  font-family: "DM Sans", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.10px;
+}
+
+.hd-dock-footer {
+  margin-top: 6px;
+  padding-top: 10px;
+}
+
+.hedaya-light .hd-dock-footer {
+  border-top: 1px solid @hd_nav_border_l;
+}
+
+.hedaya-dark .hd-dock-footer {
+  border-top: 1px solid @hd_nav_border_d;
+}
+
+.hd-dock-action {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 14px;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  color: @hd_nav_muted_l;
+}
+
+.hedaya-dark .hd-dock-action {
+  color: @hd_nav_muted_d;
+}
+
+.hd-dock-action:hover {
+  background-color: @hd_nav_hover_l;
+  color: @hd_nav_text_l;
+}
+
+.hedaya-dark .hd-dock-action:hover {
+  background-color: @hd_nav_hover_d;
+  color: @hd_nav_text_d;
+}
+
+.hd-dock-action.hd-active {
+  background-color: @hd_nav_active_l;
+  color: @hd_nav_text_l;
+  box-shadow: inset 0 0 0 1px @hd_nav_active_border_l;
+}
+
+.hedaya-dark .hd-dock-action.hd-active {
+  background-color: @hd_nav_active_d;
+  color: @hd_nav_text_d;
+  box-shadow: inset 0 0 0 1px @hd_nav_active_border_d;
+}
+
+.hd-queue-badge {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: @hd_brand_coral;
+  color: @hd_brand_on_color;
+  font-family: "DM Sans", "Cantarell", sans-serif;
+  font-size: 9px;
+  font-weight: 800;
+  box-shadow: 0 0 0 2px #0f1a30;
+}
+
+.hedaya-dark .hd-queue-badge {
+  box-shadow: 0 0 0 2px #080d18;
+}
+
+/* ---- Header bar & search ------------------------------------------------ */
+
+.hedaya-light .hd-header {
+  background-color: @hd_bg_l;
+  color: @hd_text_l;
+  border-bottom: 1px solid @hd_border_l;
+  box-shadow: none;
+  min-height: 54px;
+  padding: 4px 10px;
+}
+
+.hedaya-dark .hd-header {
+  background-color: @hd_bg_d;
+  color: @hd_text_d;
+  border-bottom: 1px solid @hd_border_d;
+  box-shadow: none;
+  min-height: 54px;
+  padding: 4px 10px;
+}
+
+.hedaya-light .hd-header windowcontrols button,
+.hedaya-dark .hd-header windowcontrols button {
+  border-radius: 10px;
+}
+
+.hd-search {
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  transition: 160ms ease;
+}
+
+.hedaya-light .hd-search {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+  box-shadow: 0 2px 8px @hd_shadow_soft_l;
+}
+
+.hedaya-dark .hd-search {
+  background-color: @hd_surface_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+  box-shadow: 0 2px 8px @hd_shadow_soft_d;
+}
+
+.hedaya-light .hd-search:focus-within,
+.hedaya-light .hd-search:focus {
+  border-color: @hd_accent_bg_l;
+  box-shadow: 0 0 0 3px @hd_focus_l;
+}
+
+.hedaya-dark .hd-search:focus-within,
+.hedaya-dark .hd-search:focus {
+  border-color: @hd_accent_text_d;
+  box-shadow: 0 0 0 3px @hd_focus_d;
+}
+
+.hd-search > text {
+  background-color: transparent;
+  color: inherit;
+}
+
+.hd-search > image {
+  color: inherit;
+  opacity: 0.72;
+}
+
+.hedaya-light .hd-search > text > placeholder,
+.hedaya-light entry > text > placeholder {
+  color: @hd_text_3_l;
+  opacity: 1;
+}
+
+.hedaya-dark .hd-search > text > placeholder,
+.hedaya-dark entry > text > placeholder {
+  color: @hd_text_3_d;
+  opacity: 1;
+}
+
+/* ---- Generic controls --------------------------------------------------- */
+
+.hedaya-light entry,
+.hedaya-light .hd-entry {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+  border-radius: 12px;
+  min-height: 36px;
+  padding: 0 12px;
+  box-shadow: none;
+}
+
+.hedaya-dark entry,
+.hedaya-dark .hd-entry {
+  background-color: @hd_surface_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+  border-radius: 12px;
+  min-height: 36px;
+  padding: 0 12px;
+  box-shadow: none;
+}
+
+.hedaya-light entry:focus,
+.hedaya-light entry:focus-within,
+.hedaya-light .hd-entry:focus,
+.hedaya-light .hd-entry:focus-within {
+  border-color: @hd_accent_bg_l;
+  box-shadow: 0 0 0 3px @hd_focus_l;
+  outline: 0 solid transparent;
+}
+
+.hedaya-dark entry:focus,
+.hedaya-dark entry:focus-within,
+.hedaya-dark .hd-entry:focus,
+.hedaya-dark .hd-entry:focus-within {
+  border-color: @hd_accent_text_d;
+  box-shadow: 0 0 0 3px @hd_focus_d;
+  outline: 0 solid transparent;
+}
+
+.hedaya-light .hd-header entry,
+.hedaya-light .hd-search {
+  background-color: @hd_surface_l;
+}
+
+.hedaya-dark .hd-header entry,
+.hedaya-dark .hd-search {
+  background-color: @hd_surface_d;
+}
+
+.hedaya-light dropdown > button,
+.hedaya-dark dropdown > button {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  box-shadow: none;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.hedaya-light dropdown > button {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+}
+
+.hedaya-dark dropdown > button {
+  background-color: @hd_surface_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+}
+
+/* Buttons */
+
+.hedaya-light button.hd-button {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+  border-radius: 12px;
+  min-height: 34px;
+  padding: 0 14px;
+  box-shadow: 0 1px 2px @hd_shadow_soft_l;
+  font-weight: 650;
+  font-size: 12.5px;
+  transition: 140ms ease;
+}
+
+.hedaya-dark button.hd-button {
+  background-color: @hd_surface_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+  border-radius: 12px;
+  min-height: 34px;
+  padding: 0 14px;
+  box-shadow: 0 1px 2px @hd_shadow_soft_d;
+  font-weight: 650;
+  font-size: 12.5px;
+  transition: 140ms ease;
+}
+
+.hedaya-light button.hd-button:hover {
+  background-color: @hd_surface_hover_l;
+  border-color: @hd_border_strong_l;
+}
+
+.hedaya-dark button.hd-button:hover {
+  background-color: @hd_surface_hover_d;
+  border-color: @hd_border_strong_d;
+}
+
+.hedaya-light button.hd-button:active {
+  background-color: @hd_surface_active_l;
+}
+
+.hedaya-dark button.hd-button:active {
+  background-color: @hd_surface_active_d;
+}
+
+.hedaya-light button.hd-button.hd-active {
+  background-color: @hd_accent_soft_l;
+  color: @hd_accent_text_l;
+  border-color: @hd_accent_bg_l;
+}
+
+.hedaya-dark button.hd-button.hd-active {
+  background-color: @hd_accent_soft_d;
+  color: @hd_accent_text_d;
+  border-color: @hd_accent_text_d;
+}
+
+.hedaya-light button.hd-button.suggested-action,
+.hedaya-light button.suggested-action {
+  background-color: @hd_accent_bg_l;
+  color: @hd_accent_fg_l;
+  border: 1px solid transparent;
+  box-shadow: 0 4px 12px rgba(200, 45, 37, 0.26);
+}
+
+.hedaya-dark button.hd-button.suggested-action,
+.hedaya-dark button.suggested-action {
+  background-color: @hd_accent_bg_d;
+  color: @hd_accent_fg_d;
+  border: 1px solid transparent;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+.hedaya-light button.hd-button.suggested-action:hover,
+.hedaya-light button.suggested-action:hover {
+  background-color: @hd_accent_hover_l;
+}
+
+.hedaya-dark button.hd-button.suggested-action:hover,
+.hedaya-dark button.suggested-action:hover {
+  background-color: @hd_accent_hover_d;
+}
+
+.hedaya-light button.hd-button.suggested-action:active {
+  background-color: #951e18;
+}
+
+.hedaya-dark button.hd-button.suggested-action:active {
+  background-color: #a52a21;
+}
+
+.hedaya-light button.destructive-action,
+.hedaya-light button.hd-button.destructive-action {
+  background-color: transparent;
+  color: @hd_danger_l;
+  border: 1px solid rgba(179, 38, 30, 0.38);
+  box-shadow: none;
+}
+
+.hedaya-dark button.destructive-action,
+.hedaya-dark button.hd-button.destructive-action {
+  background-color: transparent;
+  color: @hd_danger_d;
+  border: 1px solid rgba(255, 138, 128, 0.36);
+  box-shadow: none;
+}
+
+.hedaya-light button.destructive-action:hover {
+  background-color: rgba(179, 38, 30, 0.09);
+}
+
+.hedaya-dark button.destructive-action:hover {
+  background-color: rgba(255, 138, 128, 0.12);
+}
+
+.hedaya-light button.hd-icon-button,
+.hedaya-light button.hd-dock-action {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.hedaya-dark button.hd-icon-button,
+.hedaya-dark button.hd-dock-action {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+button.hd-icon-button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 12px;
+  transition: 140ms ease;
+}
+
+.hedaya-light button.hd-icon-button {
+  color: @hd_text_2_l;
+}
+
+.hedaya-dark button.hd-icon-button {
+  color: @hd_text_2_d;
+}
+
+.hedaya-light button.hd-icon-button:hover {
+  background-color: @hd_surface_hover_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark button.hd-icon-button:hover {
+  background-color: @hd_surface_hover_d;
+  color: @hd_text_d;
+}
+
+.hedaya-light button.hd-icon-button:active {
+  background-color: @hd_surface_active_l;
+}
+
+.hedaya-dark button.hd-icon-button:active {
+  background-color: @hd_surface_active_d;
+}
+
+.hedaya-light button:focus-visible,
+.hedaya-dark button:focus-visible,
+.hedaya-light button.hd-icon-button:focus,
+.hedaya-dark button.hd-icon-button:focus {
+  outline: 2px solid @hd_accent_bg_l;
+  outline-offset: 2px;
+}
+
+.hedaya-dark button:focus-visible,
+.hedaya-dark button.hd-icon-button:focus {
+  outline-color: @hd_accent_text_d;
+}
+
+/* Menubutton in header styled like an icon button */
+.hedaya-light menubutton.hd-menu-button > button {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  color: @hd_text_2_l;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 12px;
+}
+
+.hedaya-dark menubutton.hd-menu-button > button {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  color: @hd_text_2_d;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 12px;
+}
+
+.hedaya-light menubutton.hd-menu-button > button:hover {
+  background-color: @hd_surface_hover_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark menubutton.hd-menu-button > button:hover {
+  background-color: @hd_surface_hover_d;
+  color: @hd_text_d;
+}
+
+/* ---- Scan bar ----------------------------------------------------------- */
+
+.hedaya-light .hd-scan-box {
+  background-color: @hd_surface_l;
+  border: 1px solid @hd_border_l;
+  border-radius: 16px;
+  box-shadow: 0 4px 14px @hd_shadow_soft_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark .hd-scan-box {
+  background-color: @hd_surface_d;
+  border: 1px solid @hd_border_d;
+  border-radius: 16px;
+  box-shadow: 0 4px 14px @hd_shadow_soft_d;
+  color: @hd_text_d;
+}
+
+.hedaya-light progressbar.hd-scan-progress > trough {
+  background-color: @hd_surface_2_l;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-dark progressbar.hd-scan-progress > trough {
+  background-color: @hd_surface_2_d;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-light progressbar.hd-scan-progress > trough > progress {
+  background-color: @hd_accent_bg_l;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-dark progressbar.hd-scan-progress > trough > progress {
+  background-color: @hd_accent_text_d;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+/* ---- Pages & shared layout ---------------------------------------------- */
+
+.hd-page {
+  padding: 20px 24px 22px 24px;
+}
+
+.hd-discover {
+  padding: 12px 24px 14px 24px;
+}
+
+.hd-page-heading {
+  margin-bottom: 2px;
+}
+
+.hedaya-light .hd-status {
+  color: @hd_text_3_l;
+}
+
+.hedaya-dark .hd-status {
+  color: @hd_text_3_d;
+}
+
+.hd-action-flow {
+  background-color: transparent;
+}
+
+.hd-action-flow > flowboxchild,
+.hd-action-flow > text {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  background-color: transparent;
+  border-radius: 0;
+}
+
+.hd-list-shell {
+  border-radius: 20px;
+  padding: 6px;
+}
+
+.hedaya-light .hd-list-shell {
+  background-color: @hd_surface_l;
+  border: 1px solid @hd_border_l;
+  box-shadow: 0 8px 24px @hd_shadow_soft_l;
+}
+
+.hedaya-dark .hd-list-shell {
+  background-color: @hd_surface_d;
+  border: 1px solid @hd_border_d;
+  box-shadow: 0 8px 24px @hd_shadow_soft_d;
+}
+
+.hd-list-shell listview,
+.hd-list-shell gridview {
+  background-color: transparent;
+}
+
+/* ---- Pills & section labels --------------------------------------------- */
+
+.hedaya-light .hd-pill-tabs {
+  background-color: @hd_surface_2_l;
+  border-radius: 999px;
+  padding: 4px;
+}
+
+.hedaya-dark .hd-pill-tabs {
+  background-color: @hd_surface_2_d;
+  border-radius: 999px;
+  padding: 4px;
+}
+
+.hedaya-light button.hd-pill-tab {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 0 16px;
+  color: @hd_text_2_l;
+  font-weight: 650;
+  font-size: 12.5px;
+  transition: 140ms ease;
+}
+
+.hedaya-dark button.hd-pill-tab {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 0 16px;
+  color: @hd_text_2_d;
+  font-weight: 650;
+  font-size: 12.5px;
+  transition: 140ms ease;
+}
+
+.hedaya-light button.hd-pill-tab:hover {
+  color: @hd_text_l;
+  background-color: alpha(@hd_surface_hover_l, 0.75);
+}
+
+.hedaya-dark button.hd-pill-tab:hover {
+  color: @hd_text_d;
+  background-color: alpha(@hd_surface_hover_d, 0.85);
+}
+
+.hedaya-light button.hd-pill-tab:checked {
+  background-color: @hd_pill_active_l;
+  color: @hd_text_l;
+  box-shadow: 0 2px 8px @hd_shadow_soft_l;
+}
+
+.hedaya-dark button.hd-pill-tab:checked {
+  background-color: @hd_pill_active_d;
+  color: @hd_text_d;
+  box-shadow: 0 2px 8px @hd_shadow_soft_d;
+}
+
+.hedaya-light .hd-section-label {
+  color: @hd_text_l;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.hedaya-dark .hd-section-label {
+  color: @hd_text_d;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.hedaya-light .hd-notice {
+  background-color: @hd_notice_bg_l;
+  color: @hd_accent_text_l;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hedaya-dark .hd-notice {
+  background-color: @hd_notice_bg_d;
+  color: @hd_accent_text_d;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ---- Gradient palettes -------------------------------------------------- */
+
+.hd-gradient.hd-pal-0 {
+  background-image: linear-gradient(135deg, #1f5bbf 0%, #2b4f9e 52%, #12214a 100%);
+}
+
+.hd-gradient.hd-pal-1 {
+  background-image: linear-gradient(135deg, #0d6e85 0%, #164e63 52%, #0c2534 100%);
+}
+
+.hd-gradient.hd-pal-2 {
+  background-image: linear-gradient(135deg, #1e6e48 0%, #1c5540 52%, #0d2a22 100%);
+}
+
+.hd-gradient.hd-pal-3 {
+  background-image: linear-gradient(135deg, #9a4266 0%, #7b3357 52%, #2d172a 100%);
+}
+
+.hd-gradient.hd-pal-4 {
+  background-image: linear-gradient(135deg, #c82d25 0%, #b84a2c 52%, #4a1a12 100%);
+}
+
+.hd-gradient.hd-pal-5 {
+  background-image: linear-gradient(135deg, #8a4f08 0%, #4d2c05 52%, #2b1803 100%);
+}
+
+.hd-gradient.hd-pal-6 {
+  background-image: linear-gradient(135deg, #4b3d9e 0%, #33296e 52%, #17133a 100%);
+}
+
+.hd-gradient.hd-pal-7 {
+  background-image: linear-gradient(135deg, #a63d6f 0%, #7c2d54 52%, #31162a 100%);
+}
+
+.hd-dot {
+  border-radius: 999px;
+}
+
+.hd-dot.hd-pal-0 { background-color: #1f5bbf; }
+.hd-dot.hd-pal-1 { background-color: #0d6e85; }
+.hd-dot.hd-pal-2 { background-color: #1e6e48; }
+.hd-dot.hd-pal-3 { background-color: #9a4266; }
+.hd-dot.hd-pal-4 { background-color: #c82d25; }
+.hd-dot.hd-pal-5 { background-color: #8a4f08; }
+.hd-dot.hd-pal-6 { background-color: #4b3d9e; }
+.hd-dot.hd-pal-7 { background-color: #a63d6f; }
+
+/* ---- Covers & artwork --------------------------------------------------- */
+
+.hd-cover {
+  border-radius: 14px;
+  background-color: transparent;
+}
+
+.hd-cover-picture {
+  border-radius: 14px;
+}
+
+.hd-cover-fallback {
+  border-radius: 14px;
+}
+
+.hd-cover-icon {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.hd-track-art {
+  border-radius: 10px;
+}
+
+.hd-track-art .hd-cover-fallback,
+.hd-track-art .hd-cover-picture {
+  border-radius: 10px;
+}
+
+.hd-avatar,
+.hd-avatar .hd-cover-fallback,
+.hd-avatar .hd-cover-picture {
+  border-radius: 999px;
+}
+
+.hd-row-cover,
+.hd-row-cover .hd-cover-fallback,
+.hd-row-cover .hd-cover-picture {
+  border-radius: 12px;
+}
+
+/* ---- Track rows --------------------------------------------------------- */
+
+.hd-track-list {
+  background-color: transparent;
+  padding: 2px;
+}
+
+.hd-track-list > row {
+  background-color: transparent;
+  border-radius: 14px;
+  margin: 2px 4px;
+  padding: 0;
+  transition: 120ms ease;
+}
+
+.hedaya-light .hd-track-list > row:hover {
+  background-color: @hd_surface_hover_l;
+}
+
+.hedaya-dark .hd-track-list > row:hover {
+  background-color: @hd_surface_hover_d;
+}
+
+.hedaya-light .hd-track-list > row:selected {
+  background-color: @hd_selected_bg_l;
+  box-shadow: inset 0 0 0 1px rgba(200, 45, 37, 0.26);
+}
+
+.hedaya-dark .hd-track-list > row:selected {
+  background-color: @hd_selected_bg_d;
+  box-shadow: inset 0 0 0 1px rgba(255, 139, 111, 0.28);
+}
+
+.hd-track-list.hd-plain-list > row {
+  margin: 2px 2px;
+}
+
+.track-row {
+  min-height: 52px;
+  padding: 4px 8px;
+  background-color: transparent;
+  border-radius: 12px;
+}
+
+.hedaya-light .track-row {
+  color: @hd_text_l;
+}
+
+.hedaya-dark .track-row {
+  color: @hd_text_d;
+}
+
+.hedaya-light .track-row .hd-track-title {
+  color: @hd_text_l;
+}
+
+.hedaya-dark .track-row .hd-track-title {
+  color: @hd_text_d;
+}
+
+.hedaya-light .track-row .hd-track-subtitle,
+.hedaya-light .track-row .hd-track-duration {
+  color: @hd_text_3_l;
+}
+
+.hedaya-dark .track-row .hd-track-subtitle,
+.hedaya-dark .track-row .hd-track-duration {
+  color: @hd_text_3_d;
+}
+
+.hd-track-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.05px;
+}
+
+.hd-track-subtitle {
+  font-size: 11.5px;
+  font-weight: 450;
+}
+
+.hedaya-light .hd-track-fav {
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark .hd-track-fav {
+  color: @hd_accent_text_d;
+}
+
+.hd-playing-indicator {
+  min-width: 18px;
+  min-height: 18px;
+}
+
+.hedaya-light .hd-playing-indicator {
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark .hd-playing-indicator {
+  color: @hd_accent_text_d;
+}
+
+.hedaya-light .track-row.hd-playing {
+  background-color: rgba(200, 45, 37, 0.075);
+  box-shadow: inset 3px 0 0 @hd_accent_bg_l;
+}
+
+.hedaya-dark .track-row.hd-playing {
+  background-color: rgba(255, 139, 111, 0.11);
+  box-shadow: inset 3px 0 0 @hd_accent_text_d;
+}
+
+.hedaya-light .track-row.hd-paused {
+  background-color: rgba(200, 45, 37, 0.04);
+  box-shadow: inset 3px 0 0 rgba(200, 45, 37, 0.6);
+}
+
+.hedaya-dark .track-row.hd-paused {
+  background-color: rgba(255, 139, 111, 0.06);
+  box-shadow: inset 3px 0 0 rgba(255, 139, 111, 0.62);
+}
+
+.hedaya-light .track-row.hd-playing .hd-track-title {
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark .track-row.hd-playing .hd-track-title {
+  color: @hd_accent_text_d;
+}
+
+.hedaya-light .track-row.hd-paused .hd-playing-indicator {
+  color: @hd_text_2_l;
+}
+
+.hedaya-dark .track-row.hd-paused .hd-playing-indicator {
+  color: @hd_text_2_d;
+}
+
+/* Selection wins the row background, while the playing indicator and edge
+   remain visible so both states stay distinguishable. */
+.hedaya-light .hd-track-list > row:selected .track-row.hd-playing,
+.hedaya-light .hd-track-list > row:selected .track-row.hd-paused,
+.hedaya-dark .hd-track-list > row:selected .track-row.hd-playing,
+.hedaya-dark .hd-track-list > row:selected .track-row.hd-paused {
+  background-color: transparent;
+}
+
+/* ---- Discover / Bento --------------------------------------------------- */
+
+.hd-discover-header {
+  margin-bottom: 0;
+}
+
+.hedaya-light toast,
+.hedaya-dark toast {
+  margin-bottom: 78px;
+}
+
+.hd-discover-scroll {
+  background-color: transparent;
+}
+
+.hd-discover .hd-embedded {
+  padding: 0;
+  margin: 0;
+  background-color: transparent;
+}
+
+.hd-discover .hd-embedded .hd-list-shell {
+  border-radius: 20px;
+}
+
+.hd-bento {
+  margin-top: 2px;
+}
+
+.hd-hero {
+  border-radius: 26px;
+  padding: 18px 20px;
+  min-height: 150px;
+  color: @hd_brand_on_color;
+  box-shadow: 0 16px 36px rgba(18, 23, 38, 0.24);
+}
+
+.hedaya-dark .hd-hero {
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.48);
+}
+
+.hd-hero-eyebrow {
+  color: @hd_brand_on_color_muted;
+}
+
+.hd-hero-title {
+  color: @hd_brand_on_color;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.6px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+.hd-hero-artist {
+  color: @hd_brand_on_color_muted;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.hd-hero-meta {
+  color: @hd_brand_on_color_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hd-hero .hd-cover {
+  border-radius: 20px;
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.38), inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.hd-hero .hd-cover-fallback,
+.hd-hero .hd-cover-picture {
+  border-radius: 20px;
+}
+
+.hd-bento-side {
+  min-width: 264px;
+}
+
+.hd-bento-side .hd-tile {
+  padding: 10px 12px;
+}
+
+.hd-tile {
+  border-radius: 20px;
+  padding: 10px 12px;
+  min-height: 0;
+}
+
+.hedaya-light .hd-tile {
+  background-color: @hd_surface_l;
+  border: 1px solid @hd_border_l;
+  box-shadow: 0 8px 22px @hd_shadow_soft_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark .hd-tile {
+  background-color: @hd_surface_d;
+  border: 1px solid @hd_border_d;
+  box-shadow: 0 8px 22px @hd_shadow_soft_d;
+  color: @hd_text_d;
+}
+
+.hedaya-light .hd-tile-eyebrow {
+  color: @hd_text_3_l;
+}
+
+.hedaya-dark .hd-tile-eyebrow {
+  color: @hd_text_3_d;
+}
+
+.hedaya-light .hd-stat-big {
+  color: @hd_text_l;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+}
+
+.hedaya-dark .hd-stat-big {
+  color: @hd_text_d;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+}
+
+.hedaya-light .hd-tile-caption {
+  color: @hd_text_2_l;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.hedaya-dark .hd-tile-caption {
+  color: @hd_text_2_d;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.hd-tile-favorite {
+  color: @hd_brand_on_color;
+  background-image: linear-gradient(135deg, #9a4266 0%, #7b3357 52%, #2d172a 100%);
+}
+
+.hedaya-light .hd-tile-favorite,
+.hedaya-dark .hd-tile-favorite {
+  border: none;
+  box-shadow: 0 12px 26px rgba(45, 23, 42, 0.34);
+}
+
+.hd-tile-favorite .hd-tile-eyebrow {
+  color: @hd_brand_on_color_muted;
+}
+
+.hd-tile-favorite .hd-tile-favorite-count {
+  color: @hd_brand_on_color;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.hd-tile-favorite .hd-tile-caption {
+  color: @hd_brand_on_color_muted;
+}
+
+.hd-tile-recent .hd-recent-dot {
+  margin-top: 2px;
+}
+
+.hedaya-light button.hd-tile-button,
+.hedaya-dark button.hd-tile-button {
+  min-height: 0;
+  border-radius: 20px;
+}
+
+.hedaya-light button.hd-tile-button:hover {
+  background-color: alpha(@hd_surface_hover_l, 0.7);
+}
+
+.hedaya-dark button.hd-tile-button:hover {
+  background-color: alpha(@hd_surface_hover_d, 0.7);
+}
+
+/* Bento hero buttons */
+
+.hd-hero button.hd-button {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: @hd_brand_on_color;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: none;
+}
+
+.hd-hero button.hd-button:hover {
+  background-color: rgba(255, 255, 255, 0.26);
+}
+
+.hd-hero button.suggested-action,
+.hd-hero button.hd-primary {
+  background-color: #ffffff;
+  color: #221a1c;
+  border: 1px solid transparent;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
+}
+
+.hd-hero button.suggested-action:hover,
+.hd-hero button.hd-primary:hover {
+  background-color: #f4f0ea;
+}
+
+.hd-tile-favorite button.hd-button {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: @hd_brand_on_color;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: none;
+}
+
+.hd-tile-favorite button.hd-button:hover {
+  background-color: rgba(255, 255, 255, 0.26);
+}
+
+/* ---- Album / artist / playlist cards ------------------------------------ */
+
+.hd-album-card,
+.hd-artist-card,
+.hd-playlist-card {
+  padding: 10px;
+  border-radius: 20px;
+  transition: 160ms ease;
+}
+
+.hedaya-light .hd-album-card:hover,
+.hedaya-light .hd-artist-card:hover,
+.hedaya-light .hd-playlist-card:hover {
+  background-color: @hd_surface_hover_l;
+}
+
+.hedaya-dark .hd-album-card:hover,
+.hedaya-dark .hd-artist-card:hover,
+.hedaya-dark .hd-playlist-card:hover {
+  background-color: @hd_surface_hover_d;
+}
+
+.hedaya-light .hd-card-title {
+  color: @hd_text_l;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.hedaya-dark .hd-card-title {
+  color: @hd_text_d;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.hedaya-light .hd-card-subtitle {
+  color: @hd_text_3_l;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.hedaya-dark .hd-card-subtitle {
+  color: @hd_text_3_d;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.hedaya-light gridview,
+.hedaya-dark gridview {
+  background-color: transparent;
+}
+
+.hd-album-card .hd-cover {
+  border-radius: 16px;
+  box-shadow: 0 8px 18px @hd_shadow_soft_l;
+}
+
+.hd-album-card .hd-cover-fallback,
+.hd-album-card .hd-cover-picture {
+  border-radius: 16px;
+}
+
+.hedaya-dark .hd-album-card .hd-cover {
+  box-shadow: 0 8px 18px @hd_shadow_soft_d;
+}
+
+/* Artist cards */
+
+.hd-artist-card .hd-cover {
+  box-shadow: 0 8px 18px @hd_shadow_soft_l;
+}
+
+.hedaya-dark .hd-artist-card .hd-cover {
+  box-shadow: 0 8px 18px @hd_shadow_soft_d;
+}
+
+/* Playlist browse card rows (keep pos-N wrappers for drag-and-drop) */
+
+.hd-playlist-card-row {
+  padding: 8px 10px;
+  border-radius: 18px;
+  margin: 3px 4px;
+}
+
+.hedaya-light .hd-playlist-card-row {
+  background-color: @hd_surface_l;
+  border: 1px solid @hd_border_l;
+  box-shadow: 0 3px 10px @hd_shadow_soft_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark .hd-playlist-card-row {
+  background-color: @hd_surface_d;
+  border: 1px solid @hd_border_d;
+  box-shadow: 0 3px 10px @hd_shadow_soft_d;
+  color: @hd_text_d;
+}
+
+.hedaya-light .hd-playlist-list > row:hover .hd-playlist-card-row {
+  background-color: @hd_surface_hover_l;
+  border-color: @hd_border_strong_l;
+}
+
+.hedaya-dark .hd-playlist-list > row:hover .hd-playlist-card-row {
+  background-color: @hd_surface_hover_d;
+  border-color: @hd_border_strong_d;
+}
+
+.hd-playlist-list,
+.hd-folder-list,
+.hd-artist-list {
+  background-color: transparent;
+}
+
+.hd-playlist-list > row,
+.hd-folder-list > row,
+.hd-artist-list > row {
+  background-color: transparent;
+  padding: 0;
+}
+
+/* ---- Detail banners ----------------------------------------------------- */
+
+.hd-banner {
+  border-radius: 26px;
+  padding: 22px;
+  color: @hd_brand_on_color;
+  box-shadow: 0 16px 36px rgba(18, 23, 38, 0.22);
+}
+
+.hedaya-dark .hd-banner {
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.46);
+}
+
+.hd-banner-title {
+  color: @hd_brand_on_color;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.6px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+}
+
+.hd-banner-meta {
+  color: @hd_brand_on_color_muted;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.hd-banner-eyebrow {
+  color: @hd_brand_on_color_muted;
+}
+
+.hd-banner .hd-cover {
+  border-radius: 18px;
+  box-shadow: 0 16px 30px rgba(0, 0, 0, 0.34);
+}
+
+.hd-banner .hd-cover-fallback,
+.hd-banner .hd-cover-picture {
+  border-radius: 18px;
+}
+
+.hd-banner .hd-avatar,
+.hd-banner .hd-avatar .hd-cover-fallback,
+.hd-banner .hd-avatar .hd-cover-picture {
+  border-radius: 999px;
+}
+
+.hd-banner button.hd-icon-button {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: @hd_brand_on_color;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.hd-banner button.hd-icon-button:hover {
+  background-color: rgba(255, 255, 255, 0.26);
+  color: @hd_brand_on_color;
+}
+
+.hd-banner button.hd-button {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: @hd_brand_on_color;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: none;
+}
+
+.hd-banner button.hd-button:hover {
+  background-color: rgba(255, 255, 255, 0.26);
+}
+
+.hd-banner button.suggested-action,
+.hd-banner button.hd-primary {
+  background-color: #ffffff;
+  color: #221a1c;
+  border: 1px solid transparent;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
+}
+
+.hd-banner button.suggested-action:hover,
+.hd-banner button.hd-primary:hover {
+  background-color: #f4f0ea;
+}
+
+.hd-banner button.destructive-action,
+.hd-banner button.hd-button.destructive-action {
+  background-color: rgba(150, 28, 24, 0.34);
+  color: @hd_brand_on_color;
+  border: 1px solid rgba(255, 214, 208, 0.58);
+  box-shadow: none;
+}
+
+.hd-banner button.destructive-action:hover,
+.hd-banner button.hd-button.destructive-action:hover {
+  background-color: rgba(150, 28, 24, 0.52);
+  color: @hd_brand_on_color;
+}
+
+.hd-banner button.destructive-action:focus-visible,
+.hd-banner button.hd-button.destructive-action:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.88);
+  outline-offset: 2px;
+}
+
+/* ---- Folder rows -------------------------------------------------------- */
+
+.hd-folder-row {
+  padding: 12px 14px;
+  border-radius: 16px;
+  margin: 3px 4px;
+}
+
+.hedaya-light .hd-folder-row {
+  background-color: @hd_surface_l;
+  border: 1px solid @hd_border_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark .hd-folder-row {
+  background-color: @hd_surface_d;
+  border: 1px solid @hd_border_d;
+  color: @hd_text_d;
+}
+
+.hd-folder-icon {
+  min-width: 38px;
+  min-height: 38px;
+  border-radius: 12px;
+  background-color: @hd_accent_soft_l;
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark .hd-folder-icon {
+  background-color: @hd_accent_soft_d;
+  color: @hd_accent_text_d;
+}
+
+/* ---- Search results ----------------------------------------------------- */
+
+.hedaya-light button.hd-result-card {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+  border-radius: 16px;
+  padding: 8px 12px 8px 8px;
+  box-shadow: 0 4px 12px @hd_shadow_soft_l;
+  min-height: 0;
+}
+
+.hedaya-dark button.hd-result-card {
+  background-color: @hd_surface_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+  border-radius: 16px;
+  padding: 8px 12px 8px 8px;
+  box-shadow: 0 4px 12px @hd_shadow_soft_d;
+  min-height: 0;
+}
+
+.hedaya-light button.hd-result-card:hover {
+  background-color: @hd_surface_hover_l;
+  border-color: @hd_border_strong_l;
+}
+
+.hedaya-dark button.hd-result-card:hover {
+  background-color: @hd_surface_hover_d;
+  border-color: @hd_border_strong_d;
+}
+
+.hedaya-light button.hd-result-card .hd-result-title {
+  color: @hd_text_l;
+}
+
+.hedaya-dark button.hd-result-card .hd-result-title {
+  color: @hd_text_d;
+}
+
+.hedaya-light button.hd-result-card .hd-result-meta {
+  color: @hd_text_3_l;
+}
+
+.hedaya-dark button.hd-result-card .hd-result-meta {
+  color: @hd_text_3_d;
+}
+
+.hd-result-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.hd-result-meta {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* ---- Bottom playback bar (72px) ----------------------------------------- */
+
+.hd-playbar {
+  min-height: 72px;
+  padding: 8px 16px;
+  border-top: 1px solid transparent;
+}
+
+.hedaya-light .hd-playbar {
+  background-color: @hd_surface_l;
+  border-top: 1px solid @hd_border_l;
+  box-shadow: 0 -8px 26px @hd_shadow_soft_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark .hd-playbar {
+  background-color: @hd_surface_d;
+  border-top: 1px solid @hd_border_d;
+  box-shadow: 0 -8px 26px @hd_shadow_soft_d;
+  color: @hd_text_d;
+}
+
+.hedaya-light button.hd-track-button,
+.hedaya-dark button.hd-track-button {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 4px 8px 4px 4px;
+  border-radius: 14px;
+  min-height: 0;
+}
+
+.hedaya-light button.hd-track-button:hover {
+  background-color: @hd_surface_hover_l;
+}
+
+.hedaya-dark button.hd-track-button:hover {
+  background-color: @hd_surface_hover_d;
+}
+
+.hd-bar-cover {
+  border-radius: 12px;
+}
+
+.hd-bar-cover .hd-cover-fallback,
+.hd-bar-cover .hd-cover-picture {
+  border-radius: 12px;
+}
+
+.hedaya-light .hd-bar-title {
+  color: @hd_text_l;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.hedaya-dark .hd-bar-title {
+  color: @hd_text_d;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.hedaya-light .hd-bar-artist {
+  color: @hd_text_3_l;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.hedaya-dark .hd-bar-artist {
+  color: @hd_text_3_d;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+button.hd-bar-play {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 999px;
+  border: none;
+}
+
+.hedaya-light button.hd-bar-play {
+  background-color: @hd_accent_bg_l;
+  color: @hd_accent_fg_l;
+  box-shadow: 0 6px 14px rgba(200, 45, 37, 0.30);
+}
+
+.hedaya-dark button.hd-bar-play {
+  background-color: @hd_accent_bg_d;
+  color: @hd_accent_fg_d;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.36);
+}
+
+.hedaya-light button.hd-bar-play:hover {
+  background-color: @hd_accent_hover_l;
+}
+
+.hedaya-dark button.hd-bar-play:hover {
+  background-color: @hd_accent_hover_d;
+}
+
+.hedaya-light .hd-bar-time {
+  color: @hd_text_3_l;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.hedaya-dark .hd-bar-time {
+  color: @hd_text_3_d;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.hedaya-light button.hd-bar-fav {
+  color: @hd_text_2_l;
+}
+
+.hedaya-dark button.hd-bar-fav {
+  color: @hd_text_2_d;
+}
+
+.hedaya-light button.hd-bar-fav.hd-fav-active {
+  color: @hd_accent_text_l;
+  background-color: @hd_accent_soft_l;
+}
+
+.hedaya-dark button.hd-bar-fav.hd-fav-active {
+  color: @hd_accent_text_d;
+  background-color: @hd_accent_soft_d;
+}
+
+.hedaya-light .hd-bar-right button.hd-active,
+.hedaya-light .hd-bar-right button:checked {
+  color: @hd_accent_text_l;
+  background-color: @hd_accent_soft_l;
+}
+
+.hedaya-dark .hd-bar-right button.hd-active,
+.hedaya-dark .hd-bar-right button:checked {
+  color: @hd_accent_text_d;
+  background-color: @hd_accent_soft_d;
+}
+
+/* ---- Scales ------------------------------------------------------------- */
+
+.hedaya-light scale.hd-scale > trough {
+  background-color: @hd_surface_2_l;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-dark scale.hd-scale > trough {
+  background-color: @hd_surface_2_d;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-light scale.hd-scale > trough > highlight {
+  background-color: @hd_accent_bg_l;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-dark scale.hd-scale > trough > highlight {
+  background-color: @hd_accent_text_d;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+.hedaya-light scale.hd-scale > trough > slider {
+  min-width: 14px;
+  min-height: 14px;
+  margin: -4px;
+  border-radius: 999px;
+  background-color: @hd_accent_bg_l;
+  box-shadow: 0 2px 6px @hd_shadow_l;
+  border: none;
+}
+
+.hedaya-dark scale.hd-scale > trough > slider {
+  min-width: 14px;
+  min-height: 14px;
+  margin: -4px;
+  border-radius: 999px;
+  background-color: @hd_accent_text_d;
+  box-shadow: 0 2px 6px @hd_shadow_d;
+  border: none;
+}
+
+scale.hd-scale:disabled {
+  opacity: 0.5;
+}
+
+scale.hd-scale-on-color > trough {
+  background-color: rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  min-height: 7px;
+}
+
+scale.hd-scale-on-color > trough > highlight {
+  background-color: #ffffff;
+  border-radius: 999px;
+  min-height: 7px;
+}
+
+scale.hd-scale-on-color > trough > slider {
+  min-width: 15px;
+  min-height: 15px;
+  margin: -4px;
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  border: none;
+}
+
+/* ---- Now Playing stage -------------------------------------------------- */
+
+.hd-stage {
+  min-height: 100px;
+  color: @hd_brand_on_color;
+}
+
+.hd-stage-content {
+  padding: 18px 28px 22px 28px;
+}
+
+.hd-stage-orb {
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.09);
+}
+
+.hd-stage-orb-2 {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.hedaya-light button.hd-stage-button,
+.hedaya-dark button.hd-stage-button {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: @hd_brand_on_color;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  box-shadow: none;
+}
+
+.hedaya-light button.hd-stage-button:hover,
+.hedaya-dark button.hd-stage-button:hover {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.hedaya-light button.hd-stage-button.hd-active,
+.hedaya-dark button.hd-stage-button.hd-active,
+.hedaya-light button.hd-stage-button:checked,
+.hedaya-dark button.hd-stage-button:checked {
+  background-color: @hd_brand_on_color;
+  color: #2a1a22;
+  border-color: transparent;
+}
+
+.hd-stage-eyebrow {
+  color: @hd_brand_on_color_muted;
+}
+
+.hd-stage-title {
+  color: @hd_brand_on_color;
+  font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Cantarell", sans-serif;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.7px;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
+}
+
+.hd-stage-artist {
+  color: @hd_brand_on_color_muted;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.hd-stage-album {
+  color: @hd_brand_on_color_faint;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hd-stage-cover {
+  border-radius: 26px;
+  box-shadow: 0 24px 52px rgba(0, 0, 0, 0.42), inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+.hd-stage-cover .hd-cover-fallback,
+.hd-stage-cover .hd-cover-picture {
+  border-radius: 26px;
+}
+
+.hd-stage .hd-cover {
+  border-radius: 26px;
+}
+
+.hedaya-light button.hd-stage-play,
+.hedaya-dark button.hd-stage-play {
+  min-width: 64px;
+  min-height: 64px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: #ffffff;
+  color: #221a1c;
+  border: none;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.32);
+}
+
+.hedaya-light button.hd-stage-play:hover,
+.hedaya-dark button.hd-stage-play:hover {
+  background-color: #f3efe8;
+}
+
+.hedaya-light button.hd-stage-favorite,
+.hedaya-dark button.hd-stage-favorite {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: @hd_brand_on_color;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  min-width: 42px;
+  min-height: 42px;
+  padding: 0;
+  box-shadow: none;
+}
+
+.hedaya-light button.hd-stage-favorite.hd-fav-active,
+.hedaya-dark button.hd-stage-favorite.hd-fav-active {
+  background-color: #ffffff;
+  color: #b02c4a;
+  border-color: transparent;
+}
+
+.hd-stage-time {
+  color: @hd_brand_on_color_muted;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.hd-stage-upnext {
+  background-color: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 16px;
+  padding: 10px 14px;
+}
+
+.hd-stage-upnext-eyebrow {
+  color: @hd_brand_on_color_muted;
+}
+
+.hd-stage-upnext-title {
+  color: @hd_brand_on_color;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.hd-stage-upnext-artist {
+  color: @hd_brand_on_color_muted;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* ---- Empty / prompt states ---------------------------------------------- */
+
+.hd-empty {
+  color: inherit;
+}
+
+.hedaya-light statuspage.hd-empty > scrolledwindow,
+.hedaya-light statuspage.hd-empty {
+  color: @hd_text_l;
+}
+
+.hedaya-dark statuspage.hd-empty > scrolledwindow,
+.hedaya-dark statuspage.hd-empty {
+  color: @hd_text_d;
+}
+
+.hedaya-light .hd-favorites-page statuspage.hd-empty {
+  background-color: @hd_surface_l;
+  background-image: linear-gradient(155deg, rgba(200, 45, 37, 0.12) 0%, rgba(200, 45, 37, 0.015) 62%);
+  border: 1px solid @hd_border_l;
+  border-radius: 24px;
+  box-shadow: 0 10px 28px @hd_shadow_soft_l;
+  padding: 28px;
+}
+
+.hedaya-dark .hd-favorites-page statuspage.hd-empty {
+  background-color: @hd_surface_d;
+  background-image: linear-gradient(155deg, rgba(255, 139, 111, 0.14) 0%, rgba(255, 139, 111, 0.02) 62%);
+  border: 1px solid @hd_border_d;
+  border-radius: 24px;
+  box-shadow: 0 12px 32px @hd_shadow_soft_d;
+  padding: 28px;
+}
+
+.hedaya-light .hd-favorites-page statuspage.hd-empty image {
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark .hd-favorites-page statuspage.hd-empty image {
+  color: @hd_accent_text_d;
+}
+
+/* ---- Popovers, menus, dialogs ------------------------------------------- */
+
+.hedaya-light popover,
+popover.hedaya-light {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+  border-radius: 16px;
+  box-shadow: 0 16px 40px @hd_shadow_l;
+  padding: 6px;
+}
+
+.hedaya-dark popover,
+popover.hedaya-dark {
+  background-color: @hd_surface_2_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+  border-radius: 16px;
+  box-shadow: 0 16px 40px @hd_shadow_d;
+  padding: 6px;
+}
+
+.hedaya-light popover > contents,
+popover.hedaya-light > contents,
+.hedaya-dark popover > contents,
+popover.hedaya-dark > contents {
+  background-color: transparent;
+  padding: 0;
+}
+
+.hedaya-light popover modelbutton,
+popover.hedaya-light modelbutton,
+.hedaya-light .hd-menu button {
+  border-radius: 10px;
+  min-height: 34px;
+  padding: 0 12px;
+  color: @hd_text_l;
+  background-color: transparent;
+  box-shadow: none;
+  border: none;
+  font-weight: 550;
+}
+
+.hedaya-dark popover modelbutton,
+popover.hedaya-dark modelbutton,
+.hedaya-dark .hd-menu button {
+  border-radius: 10px;
+  min-height: 34px;
+  padding: 0 12px;
+  color: @hd_text_d;
+  background-color: transparent;
+  box-shadow: none;
+  border: none;
+  font-weight: 550;
+}
+
+.hedaya-light popover modelbutton:hover,
+popover.hedaya-light modelbutton:hover,
+.hedaya-light .hd-menu button:hover {
+  background-color: @hd_accent_soft_l;
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark popover modelbutton:hover,
+popover.hedaya-dark modelbutton:hover,
+.hedaya-dark .hd-menu button:hover {
+  background-color: @hd_accent_soft_d;
+  color: @hd_accent_text_d;
+}
+
+.hedaya-light popover separator,
+popover.hedaya-light separator,
+.hedaya-dark popover separator,
+popover.hedaya-dark separator {
+  background-color: @hd_border_l;
+  min-height: 1px;
+  margin: 4px 6px;
+}
+
+.hedaya-dark popover separator,
+popover.hedaya-dark separator {
+  background-color: @hd_border_d;
+}
+
+.hedaya-light dropdown popover listview,
+.hedaya-light dropdown popover.hedaya-light listview {
+  background-color: transparent;
+  color: @hd_text_l;
+}
+
+.hedaya-dark dropdown popover listview,
+.hedaya-dark dropdown popover.hedaya-dark listview {
+  background-color: transparent;
+  color: @hd_text_d;
+}
+
+.hedaya-light dropdown popover listview > row:selected,
+.hedaya-light dropdown popover.hedaya-light listview > row:selected {
+  background-color: @hd_accent_soft_l;
+  color: @hd_accent_text_l;
+}
+
+.hedaya-dark dropdown popover listview > row:selected,
+.hedaya-dark dropdown popover.hedaya-dark listview > row:selected {
+  background-color: @hd_accent_soft_d;
+  color: @hd_accent_text_d;
+}
+
+.hedaya-light dialog.hd-dialog,
+dialog.hd-dialog.hedaya-light {
+  color: @hd_text_l;
+}
+
+.hedaya-dark dialog.hd-dialog,
+dialog.hd-dialog.hedaya-dark {
+  color: @hd_text_d;
+}
+
+.hedaya-light dialog.hd-dialog sheet,
+dialog.hd-dialog.hedaya-light sheet {
+  background-color: @hd_surface_l;
+  color: @hd_text_l;
+  border: 1px solid @hd_border_l;
+  border-radius: 22px;
+  box-shadow: 0 24px 60px @hd_shadow_l;
+}
+
+.hedaya-dark dialog.hd-dialog sheet,
+dialog.hd-dialog.hedaya-dark sheet {
+  background-color: @hd_surface_d;
+  color: @hd_text_d;
+  border: 1px solid @hd_border_d;
+  border-radius: 22px;
+  box-shadow: 0 24px 60px @hd_shadow_d;
+}
+
+.hedaya-light window.hd-shortcuts,
+window.hd-shortcuts.hedaya-light {
+  background-color: @hd_bg_l;
+  color: @hd_text_l;
+}
+
+.hedaya-dark window.hd-shortcuts,
+window.hd-shortcuts.hedaya-dark {
+  background-color: @hd_bg_d;
+  color: @hd_text_d;
+}
+
+/* Alert dialog controls inherit themed entry/dropdown/button rules above. */
+
+/* ---- Responsive adjustments (.hd-narrow = width <= 820sp) ---------------- */
+
+.hd-narrow .hd-page,
+.hd-narrow .hd-discover {
+  padding: 14px 14px 16px 14px;
+}
+
+.hd-narrow .hd-display {
+  font-size: 28px;
+}
+
+.hd-narrow .hd-page-title {
+  font-size: 22px;
+}
+
+.hd-narrow .hd-hero {
+  padding: 14px;
+  min-height: 128px;
+}
+
+.hd-narrow .hd-hero-title {
+  font-size: 22px;
+}
+
+
+.hd-narrow .hd-banner {
+  padding: 16px;
+}
+
+.hd-narrow .hd-banner-title {
+  font-size: 23px;
+}
+
+.hd-narrow .hd-playbar {
+  padding: 6px 10px;
+}
+
+.hd-narrow .hd-bar-center {
+  min-width: 0;
+}
+
+.hd-narrow .hd-header {
+  padding: 4px 6px;
+}
+
+.hd-narrow .hd-dock {
+  box-shadow: 10px 0 32px rgba(0, 0, 0, 0.34);
+}
+
+.hd-narrow .hd-search {
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.hd-narrow .hd-favorites-page statuspage.hd-empty {
+  padding: 18px;
+}
+
+.hd-narrow .hd-favorites-page statuspage.hd-empty image {
+  -gtk-icon-size: 64px;
+}
+
+.hd-narrow .hd-stage-content {
+  padding: 12px 16px 16px 16px;
+}
+
+.hd-narrow .hd-stage-title {
+  font-size: 25px;
+}
